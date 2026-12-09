@@ -17,6 +17,7 @@
     pendingUrl: null,
     style: '',
     search: '',
+    enhanceOn: true,      // AI 情感标签，默认开启；管理员未配置时自动隐藏
     collapsed: loadCollapsedGroups()
   };
 
@@ -67,6 +68,48 @@
     if (v.kind === 'clone' && v.voiceId) meta += ' · ' + providerLabel(state.provider) + ' 合成';
     const metaEl = $('#nowVoiceMeta');
     if (metaEl) metaEl.textContent = meta;
+    updateEnhanceUI();
+  }
+
+  // AI 情感标签：只有后台启用、供应商已配置、当前供应商也开启时才出现。
+  function enhanceInfo() {
+    const e = (state.cfg && state.cfg.enhance) || null;
+    if (!e || !e.enabled || !e.configured) return null;
+    const p = (e.providers || {})[state.provider] || null;
+    if (!p || !p.enabled) return null;
+    return e;
+  }
+
+  function enhanceBlockedReason() {
+    const e = enhanceInfo();
+    if (!e) return '';
+    if (e.requireLogin && !e.loggedIn) return '登录后可用 AI 情感标签';
+    if (state.provider === 'mimo' && state.voice && state.voice.kind === 'design') {
+      return '设计音色不支持标签增强';
+    }
+    return '';
+  }
+
+  function enhanceUsable() {
+    return !!enhanceInfo() && !enhanceBlockedReason();
+  }
+
+  function updateEnhanceUI() {
+    const opt = $('#enhanceOpt');
+    const input = $('#enhanceMode');
+    const hint = $('#enhanceHint');
+    if (!opt || !input || !hint || !state.cfg) return;
+    if (!enhanceInfo()) {
+      opt.classList.add('hidden');
+      hint.classList.add('hidden');
+      return;
+    }
+    opt.classList.remove('hidden');
+    input.checked = !!state.enhanceOn;
+    const reason = enhanceBlockedReason();
+    input.disabled = !!reason;
+    hint.textContent = reason || '自动加入情绪、停顿与语气标签';
+    hint.classList.remove('hidden');
   }
 
   // ================= 录音 =================
@@ -522,7 +565,12 @@
     const max = state.cfg.maxChars || 2000;
     const isFish = state.provider === 'fish';
 
-    const payloadBase = { style: isFish ? '' : state.style, format: 'wav', provider: state.provider };
+    const payloadBase = {
+      style: isFish ? '' : state.style,
+      format: 'wav',
+      provider: state.provider,
+      enhance: !!(state.enhanceOn && enhanceUsable())
+    };
     const sel = state.voice;
     if (!sel) { toast('请先在第一步选择一个音色', 'err'); return; }
     if (isFish) {
@@ -584,10 +632,14 @@
       $('#synthPlayer').play().catch(function () {});
       const vname = last.render.voiceName || '';
       const model = last.render.model || '';
+      const enh = last.enhance || {};
+      const enhTag = enh.applied
+        ? ' · <span class="tag tag-ai">AI 标签</span>'
+        : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '');
       $('#synthMeta').innerHTML = '<span style="color:var(--text)">' + esc(vname) + '</span>' +
         (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
         ' · ' + dur(last.duration) + ' · ' + bytes(last.size) +
-        ' · <span class="mono">' + window.UI.ms(last.ms) + '</span>';
+        ' · <span class="mono">' + window.UI.ms(last.ms) + '</span>' + enhTag;
       $('#btnDlOne').href = last.url + '?download=1';
       $('#btnDlOne').setAttribute('download', renderDownloadName(last.render));
     }
@@ -1496,6 +1548,9 @@
       $('#batchHint').textContent = e.target.checked
         ? '每一行单独生成一个音频，适合批量配音'
         : '长文本会自动按标点分段合成后拼接';
+    });
+    $('#enhanceMode').addEventListener('change', function (e) {
+      state.enhanceOn = !!e.target.checked;
     });
 
     $('#btnSynth').addEventListener('click', synthesize);

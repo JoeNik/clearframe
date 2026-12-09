@@ -261,6 +261,13 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	cfg.TTS.Fish.Presets = presets
+	// AI 情感标签增强：补齐默认协议/提示词并约束参数，再校验启用时的必填项。
+	def := store.DefaultSettings()
+	cfg.TTS.Enhance.Normalize(def.TTS.Enhance)
+	if err := validateEnhanceConfig(cfg.TTS.Enhance); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_enhance", err.Error())
+		return
+	}
 	if err := s.st.SaveSettings(cfg); err != nil {
 		writeErr(w, http.StatusInternalServerError, "db", "保存失败")
 		return

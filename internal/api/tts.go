@@ -113,6 +113,7 @@ func asrProvider(t store.TTSConfig) string {
 func (s *Server) handleTTSConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Settings()
 	t := cfg.TTS
+	_, logged := s.currentUser(r)
 	writeOK(w, map[string]any{
 		"enabled":      t.Enabled,
 		"hasKey":       strings.TrimSpace(t.APIKey) != "",
@@ -133,6 +134,16 @@ func (s *Server) handleTTSConfig(w http.ResponseWriter, r *http.Request) {
 			"clone":  t.Model,
 			"preset": t.PresetModel,
 			"design": t.DesignModel,
+		},
+		"enhance": map[string]any{
+			"enabled":      t.Enhance.Enabled,
+			"configured":   enhanceConfigured(t.Enhance),
+			"requireLogin": t.Enhance.RequireLogin,
+			"loggedIn":     logged,
+			"providers": map[string]any{
+				"mimo": map[string]any{"enabled": t.Enhance.MimoEnabled},
+				"fish": map[string]any{"enabled": t.Enhance.FishEnabled},
+			},
 		},
 		"providers": map[string]any{
 			"mimo": map[string]any{
@@ -541,6 +552,8 @@ type synthBody struct {
 	Style    string `json:"style"`
 	Format   string `json:"format"`
 	Model    string `json:"model"`
+	// 前端可选择关闭本次 AI 标签增强；不传时按后台配置默认开启。
+	Enhance *bool `json:"enhance,omitempty"`
 }
 
 // handleSynthesize 合成语音并落库（按 provider 分流 MiMo / FishAudio）
@@ -584,16 +597,41 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
+	wantEnhance := body.Enhance == nil || *body.Enhance
+	enhancedText, enhanceMeta := s.applyTTSEnhance(r, cfg, provider, synthEnhanceMode(provider, body), body.Text, wantEnhance)
+	body.Text = enhancedText
 	if provider == "fish" {
-		s.synthesizeFish(w, r, owner, cfg, body, start)
+		s.synthesizeFish(w, r, owner, cfg, body, start, enhanceMeta)
 		return
 	}
-	s.synthesizeMimo(w, r, owner, cfg, body, start)
+	s.synthesizeMimo(w, r, owner, cfg, body, start, enhanceMeta)
+}
+
+// synthEnhanceMode 在进入供应商实现前解析实际合成模式。
+// MiMo 的 ref: 设计人设在 synthesizeMimo 内才切换成 design，这里提前识别，
+// 避免给不支持音频标签的设计模型做无意义的 AI 标注。
+func synthEnhanceMode(provider string, body synthBody) string {
+	if provider != "mimo" {
+		return body.Mode
+	}
+	switch body.Mode {
+	case tts.ModePreset:
+		if strings.HasPrefix(strings.TrimSpace(body.Preset), "ref:") {
+			if v, ok := tts.FindReferenceVoice(strings.TrimPrefix(strings.TrimSpace(body.Preset), "ref:")); ok && v.Kind == "design" {
+				return tts.ModeDesign
+			}
+		}
+		return tts.ModePreset
+	case tts.ModeDesign:
+		return tts.ModeDesign
+	default:
+		return tts.ModeClone
+	}
 }
 
 // synthesizeMimo MiMo 声音合成（预置 / 原创设计 / 克隆）
 func (s *Server) synthesizeMimo(w http.ResponseWriter, r *http.Request, owner string,
-	cfg store.TTSConfig, body synthBody, start time.Time) {
+	cfg store.TTSConfig, body synthBody, start time.Time, enhanceMeta ttsEnhanceMeta) {
 	client, _ := s.ttsClient()
 	req := tts.SynthRequest{
 		Mode:     body.Mode,
@@ -672,12 +710,12 @@ func (s *Server) synthesizeMimo(w http.ResponseWriter, r *http.Request, owner st
 		return
 	}
 	s.finishSynthesis(w, owner, req.VoiceID, voiceName, mimoModelFor(cfg, req.Mode),
-		body.Text, req.Style, audio, start)
+		body.Text, req.Style, audio, start, enhanceMeta)
 }
 
 // synthesizeFish FishAudio 声音合成（预置音色 / 克隆音色）
 func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner string,
-	cfg store.TTSConfig, body synthBody, start time.Time) {
+	cfg store.TTSConfig, body synthBody, start time.Time, enhanceMeta ttsEnhanceMeta) {
 	if strings.TrimSpace(cfg.Fish.APIKey) == "" {
 		writeErr(w, http.StatusServiceUnavailable, "not_configured",
 			"尚未配置 FishAudio API Key，请前往管理端「音色工坊」设置")
@@ -766,7 +804,7 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 		writeTTSUpstreamErr(w, err)
 		return
 	}
-	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start)
+	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start, enhanceMeta)
 }
 
 // mimoModelFor 返回本次 MiMo 合成实际使用的模型（与 tts.Client 的兜底保持一致）。
@@ -797,7 +835,7 @@ func (s *Server) createFishVoice(fc *tts.FishClient, name string, sample []byte)
 }
 
 func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID int64,
-	voiceName, model, text, style string, audio []byte, start time.Time) {
+	voiceName, model, text, style string, audio []byte, start time.Time, enhanceMeta ttsEnhanceMeta) {
 	elapsed := time.Since(start).Milliseconds()
 	render, err := s.st.CreateRender(store.Render{
 		Owner: owner, VoiceID: voiceID, VoiceName: voiceName, Model: model,
@@ -815,6 +853,7 @@ func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID in
 		"ms":       elapsed,
 		"size":     len(audio),
 		"duration": render.DurationMs,
+		"enhance":  enhanceMeta,
 	})
 }
 

@@ -989,6 +989,19 @@
     }
     const t = cfgRes.settings.tts || {};
     const f = t.fish || {};
+    const en = Object.assign({
+      enabled: false, requireLogin: true, fishEnabled: true, mimoEnabled: true,
+      activeProvider: '', providers: [],
+      fishPrompt: '', mimoPrompt: ''
+    }, t.enhance || {});
+    let enhProviders = (en.providers || []).map(function (p) { return Object.assign({}, p); });
+    let enhActiveId = en.activeProvider || (enhProviders[0] ? enhProviders[0].id : '');
+    if (!enhProviders.some(function (p) { return p.id === enhActiveId; })) {
+      enhActiveId = enhProviders[0] ? enhProviders[0].id : '';
+    }
+    let enhEditingId = enhActiveId || (enhProviders[0] ? enhProviders[0].id : '');
+    let enhModelCache = {};
+    let enhModelRenderKey = '';
     const fishModels = (f.models || []).join('\n');
     let presets = (f.presets || []).map(function (p) {
       return { name: (p.name || '').trim(), refId: (p.refId || '').trim() };
@@ -998,6 +1011,170 @@
     function keyTag(id, ok) {
       return '<span class="tag ' + (ok ? 'tag-free' : 'tag-off') + '" id="' + id + '">' +
         (ok ? '已配置 Key' : '未配置 Key') + '</span>';
+    }
+
+    function enhProviderById(id) {
+      return enhProviders.find(function (p) { return p.id === id; }) || null;
+    }
+    function enhActiveProvider() {
+      return enhProviderById(enhActiveId) || enhProviders[0] || null;
+    }
+    function enhEditingProvider() {
+      return enhProviderById(enhEditingId) || enhActiveProvider();
+    }
+    function enhFormatLabel(format) {
+      if (format === 'openai_responses') return 'OpenAI Responses';
+      if (format === 'anthropic_messages') return 'Claude Messages';
+      return 'OpenAI Chat';
+    }
+    function enhProviderListHTML() {
+      if (!enhProviders.length) {
+        return '<div class="enh-provider-empty">还没有供应商。点右上角「新增供应商」开始配置。</div>';
+      }
+      return enhProviders.map(function (p) {
+        const active = p.id === enhActiveId;
+        const editing = p.id === enhEditingId;
+        return '<div class="enh-provider-item' + (active ? ' is-active' : '') +
+          (editing ? ' is-editing' : '') + '">' +
+          '<label class="enh-provider-radio" title="启用此供应商">' +
+          '<input type="radio" name="enhActive" aria-label="启用此供应商" value="' + esc(p.id) + '"' + (active ? ' checked' : '') + '>' +
+          '<span aria-hidden="true"></span></label>' +
+          '<button class="enh-provider-main" type="button" data-enh-edit="' + esc(p.id) + '">' +
+          '<span class="enh-provider-name">' + esc(p.name || '未命名供应商') + '</span>' +
+          '<span class="enh-provider-meta">' + esc(enhFormatLabel(p.format)) +
+          (p.model ? ' · ' + esc(p.model) : ' · 未填写模型') + '</span>' +
+          '<span class="enh-provider-url">' + esc(p.baseUrl || '尚未填写接口地址') + '</span>' +
+          '</button>' +
+          '<button class="enh-provider-del" type="button" data-enh-del="' + esc(p.id) +
+          '" title="删除供应商" aria-label="删除供应商">×</button>' +
+          '</div>';
+      }).join('');
+    }
+    function enhProviderEditorHTML() {
+      const p = enhEditingProvider();
+      if (!p) {
+        return '<div class="enh-provider-editor-empty">还没有供应商，点「新增供应商」开始配置。</div>';
+      }
+      const active = p.id === enhActiveId;
+      const fmt = p.format || 'openai_chat';
+      const options = [
+        ['openai_chat', 'OpenAI · Chat Completions'],
+        ['openai_responses', 'OpenAI · Responses'],
+        ['anthropic_messages', 'Claude · Messages']
+      ].map(function (x) {
+        return '<option value="' + x[0] + '"' + (fmt === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
+      }).join('');
+      return '<div class="enh-provider-editor-head">' +
+        '<div><h5>' + (active ? '当前启用' : '编辑供应商') + '</h5>' +
+        '<p>' + esc(p.name || '未命名供应商') + '</p></div>' +
+        '<span class="sp"></span>' +
+        (active ? '<span class="tag tag-free">启用中</span>' :
+          '<button class="btn btn-ghost btn-xs" type="button" data-enh-make-active="' + esc(p.id) +
+          '">启用此供应商</button>') +
+        '</div>' +
+        '<div class="form-grid">' +
+        field('名称',
+          '<input class="input" data-enh-field="name" value="' + esc(p.name || '') +
+          '" placeholder="例如 OpenAI 官方 / 本地网关">') +
+        field('协议格式',
+          '<select class="select" data-enh-field="format">' + options + '</select>') +
+        '<div class="full">' + field('接口地址',
+          '<input class="input" data-enh-field="baseUrl" value="' + esc(p.baseUrl || '') +
+          '" placeholder="https://api.openai.com/v1">',
+          '填写 Base URL 即可；也可以直接粘贴完整端点') + '</div>' +
+        '<div class="full">' + field('API Key',
+          '<input class="input" type="password" data-enh-field="apiKey" value="' + esc(p.apiKey || '') +
+          '" placeholder="sk-...">',
+          '仅保存在服务端；官方服务必填，免鉴权网关可填任意占位值') + '</div>' +
+        '<div class="full">' + field('模型',
+          '<div class="enh-model-row">' +
+          '<input class="input" data-enh-field="model" list="enhanceModelList" value="' + esc(p.model || '') +
+          '" placeholder="gpt-4.1-mini / claude-sonnet-4-5">' +
+          '<button class="btn btn-ghost btn-xs" type="button" id="btnEnhFetchModels">拉取模型</button>' +
+          '</div>' +
+          '<datalist id="enhanceModelList"></datalist>' +
+          '<select class="select enh-model-select" id="enhanceModelSelect"></select>' +
+          '<div class="field-hint" id="enhanceModelsHint">可手动输入模型名，也可以从供应商接口拉取</div>',
+          '') + '</div>' +
+        field('请求超时 (秒)',
+          '<input class="input" type="number" min="1" max="120" data-enh-field="timeoutSec" value="' +
+          esc(p.timeoutSec || 30) + '">',
+          '建议 20–60 秒') +
+        field('最大输出 tokens',
+          '<input class="input" type="number" min="64" max="32000" data-enh-field="maxTokens" value="' +
+          esc(p.maxTokens || 4096) + '">',
+          '长文本建议 4096 以上') +
+        field('温度 (0.1–2)',
+          '<input class="input" type="number" min="0.1" max="2" step="0.1" data-enh-field="temperature" value="' +
+          esc(p.temperature || 0.4) + '">',
+          '越低越稳定，建议 0.2–0.6') +
+        '</div>' +
+        '<div class="enhance-endpoint" id="enhanceEndpoint"></div>' +
+        '<div class="enh-provider-editor-foot">' +
+        '<span class="field-hint">' + (active ? '当前启用中；在左侧切换启用项' : '保存后可在左侧选中启用') + '</span>' +
+        '<span class="sp"></span>' +
+        '<button class="btn btn-ghost btn-xs enh-provider-remove" type="button" data-enh-del="' +
+        esc(p.id) + '">删除此供应商</button>' +
+        '</div>';
+    }
+    function collectEnhanceProviderFields() {
+      const p = enhEditingProvider();
+      const editor = $('#enhanceProviderEditor');
+      if (!p || !editor) return p;
+      editor.querySelectorAll('[data-enh-field]').forEach(function (el) {
+        const k = el.getAttribute('data-enh-field');
+        let v;
+        if (el.type === 'number') v = el.value === '' ? 0 : Number(el.value);
+        else v = el.value;
+        p[k] = v;
+      });
+      return p;
+    }
+    function renderEnhanceProviderListOnly() {
+      const list = $('#enhanceProviderList');
+      if (list) list.innerHTML = enhProviderListHTML();
+    }
+    function renderEnhanceProviderUI() {
+      const list = $('#enhanceProviderList');
+      if (list) list.innerHTML = enhProviderListHTML();
+      const editor = $('#enhanceProviderEditor');
+      if (editor) editor.innerHTML = enhProviderEditorHTML();
+      enhModelRenderKey = '';
+      syncEnhanceModelOptions();
+      syncEnhanceState();
+    }
+    function newEnhanceProvider() {
+      collectEnhanceProviderFields();
+      const id = 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      const n = enhProviders.length + 1;
+      enhProviders.push({
+        id: id, name: 'AI 供应商 ' + n, format: 'openai_chat',
+        baseUrl: '', apiKey: '', model: '',
+        timeoutSec: 30, maxTokens: 4096, temperature: 0.4
+      });
+      enhEditingId = id;
+      if (!enhActiveId) enhActiveId = id;
+      renderEnhanceProviderUI();
+      const input = $('#enhanceProviderEditor').querySelector('[data-enh-field="name"]');
+      if (input) { input.focus(); input.select(); }
+    }
+    function deleteEnhanceProvider(id) {
+      const p = enhProviderById(id);
+      if (!p) return;
+      if (!confirm('删除供应商「' + (p.name || '未命名供应商') + '」？')) return;
+      collectEnhanceProviderFields();
+      enhProviders = enhProviders.filter(function (x) { return x.id !== id; });
+      delete enhModelCache[id];
+      if (enhActiveId === id) enhActiveId = enhProviders[0] ? enhProviders[0].id : '';
+      if (enhEditingId === id) enhEditingId = enhProviders[0] ? enhProviders[0].id : '';
+      enhModelRenderKey = '';
+      renderEnhanceProviderUI();
+    }
+    function setEnhanceActive(id) {
+      if (!enhProviderById(id)) return;
+      enhActiveId = id;
+      enhEditingId = id;
+      renderEnhanceProviderUI();
     }
 
     $('#adminContent').innerHTML =
@@ -1068,6 +1245,89 @@
 
       '</div></div></div>' +
 
+      // AI 情感标签增强：整行展示，先配置供应商，再分别调两套提示词
+      '<div class="panel enhance-panel" style="grid-column:1/-1">' +
+      '<div class="panel-head enhance-head">' +
+      '<div class="enhance-title"><h3>AI 情感标签</h3>' +
+      '<p>先让第三方模型把原文改写成带情绪、停顿和语气标签的文本，再交给 TTS。AI 失败时自动回落到原文，不阻断合成。</p></div>' +
+      '<span class="sp"></span>' +
+      '<span class="enhance-state" id="enhanceState">未启用</span>' +
+      '</div>' +
+      '<div class="enhance-signal" aria-hidden="true">' +
+      '<span class="enh-step"><i></i><span>原文</span></span>' +
+      '<span class="enh-arrow">→</span>' +
+      '<span class="enh-step is-ai"><i></i><span>AI 标注情绪</span></span>' +
+      '<span class="enh-arrow">→</span>' +
+      '<span class="enh-step"><i></i><span>FishAudio / MiMo 成声</span></span>' +
+      '</div>' +
+      '<div class="panel-body">' +
+      '<div class="enhance-cols">' +
+
+      '<section class="enhance-config">' +
+      '<div class="enhance-section-head"><h4>AI 供应商</h4><span>可配置多个，选一个启用</span><span class="sp"></span>' +
+      '<button class="btn btn-ghost btn-xs" type="button" data-enh-add>+ 新增供应商</button></div>' +
+      '<div class="enhance-switches">' +
+      sw('enhance.enabled', !!en.enabled, '启用 AI 标签增强') +
+      sw('enhance.requireLogin', !!en.requireLogin, '需要登录后使用') +
+      '</div>' +
+      '<div class="enh-provider-list" id="enhanceProviderList">' + enhProviderListHTML() + '</div>' +
+      '<div class="enh-provider-editor" id="enhanceProviderEditor">' + enhProviderEditorHTML() + '</div>' +
+      '</section>' +
+
+      '<section class="enhance-prompts">' +
+      '<div class="enhance-section-head"><h4>提示词</h4><span>两套标签语法分别适配</span><span class="sp"></span></div>' +
+      '<div class="tabs enhance-tabs" id="enhanceTabs" role="tablist">' +
+      '<button type="button" role="tab" data-enh-tab="fish" aria-selected="true" class="on">FishAudio</button>' +
+      '<button type="button" role="tab" data-enh-tab="mimo" aria-selected="false">MiMo</button>' +
+      '</div>' +
+      '<div class="enh-prompt-pane" data-enh-pane="fish">' +
+      sw('enhance.fishEnabled', !!en.fishEnabled, 'FishAudio 使用标签增强') +
+      field('FishAudio 提示词',
+        '<textarea class="textarea enh-prompt-ta" data-k="enhance.fishPrompt" rows="13" spellcheck="false">' + esc(en.fishPrompt) + '</textarea>',
+        'S3 Pro / Drama 3：方括号写声音指导，尖括号包裹局部词句；台词会自动追加到提示词末尾') +
+      '<div class="enh-tagset"><span>[声音指导]</span><span>&lt;whisper&gt;</span><span>&lt;soft&gt;</span><span>&lt;slow&gt;</span><span>&lt;emphasis&gt;</span><span>&lt;stress&gt;</span></div>' +
+      '<button class="btn btn-ghost btn-xs" data-enh-reset="fish" type="button">恢复默认提示词</button>' +
+      '</div>' +
+      '<div class="enh-prompt-pane hidden" data-enh-pane="mimo">' +
+      sw('enhance.mimoEnabled', !!en.mimoEnabled, 'MiMo 使用标签增强') +
+      field('MiMo 提示词',
+        '<textarea class="textarea enh-prompt-ta" data-k="enhance.mimoPrompt" rows="13" spellcheck="false">' + esc(en.mimoPrompt) + '</textarea>',
+        '开头风格标签加句内音频标签；文字设计音色模型会跳过增强') +
+      '<div class="enh-tagset"><span>(温柔 稍慢)</span><span>(轻笑)</span><span>(叹气)</span><span>(压低声音)</span></div>' +
+      '<button class="btn btn-ghost btn-xs" data-enh-reset="mimo" type="button">恢复默认提示词</button>' +
+      '</div>' +
+      '</section>' +
+
+      '</div>' +
+
+      '<div class="enhance-test">' +
+      '<div class="enhance-test-head"><div><h4>试跑一次</h4>' +
+      '<p>用当前表单里的供应商和提示词，验证返回的标签是否符合预期。</p></div>' +
+      '<span class="sp"></span><span class="enhance-test-for" id="enhanceTestFor">FishAudio 提示词</span></div>' +
+      '<div class="enhance-test-grid">' +
+      '<div class="enhance-test-input">' +
+      '<label for="enhanceTestText">测试文本</label>' +
+      '<textarea class="textarea" id="enhanceTestText" rows="4" spellcheck="false">其实我早就知道了。只是没想到，你会亲口告诉我。</textarea>' +
+      '<label class="switchline" style="margin-top:8px"><input type="checkbox" id="enhanceTestSynth" checked> <span>同时调用 TTS 合成试听</span></label>' +
+      '<div class="field-hint">使用当前 Tab 对应的声音供应商（FishAudio 默认音色 / MiMo 默认预置音色），不会写入合成记录。</div>' +
+      '</div>' +
+      '<div class="enhance-test-result">' +
+      '<div class="enhance-test-result-head"><span>AI 输出</span><span class="sp"></span><span id="enhanceTestMeta"></span></div>' +
+      '<div class="enhance-out" id="enhanceTestOut">点击「测试标签增强」查看效果</div>' +
+      '<div class="enhance-test-audio hidden" id="enhanceTestAudioWrap" style="margin-top:10px">' +
+      '<div class="enhance-test-result-head"><span>TTS 试听</span><span class="sp"></span><span id="enhanceTestAudioMeta"></span></div>' +
+      '<audio id="enhanceTestAudio" controls preload="auto" style="width:100%"></audio>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="enhance-test-actions">' +
+      '<button class="btn btn-primary btn-sm" id="btnEnhanceTest" type="button">测试标签增强</button>' +
+      '<span id="enhanceTestStatus" class="field-hint"></span>' +
+      '</div>' +
+      '</div>' +
+
+      '</div></div>' +
+
       // 样本
       '<div class="panel" style="grid-column:1/-1"><div class="panel-head"><h3>全部音色样本</h3><span class="sp"></span>' +
       '<span class="hint">' + voiceRes.total + ' 个 · ' + bytes(voiceRes.voiceBytes) + '</span></div>' +
@@ -1136,6 +1396,287 @@
     }
 
     renderPresets();
+
+    // ===== AI 情感标签增强 =====
+    let enhanceTab = 'fish';
+    let enhanceDefaults = null;
+
+    function enhanceEndpointPath(format) {
+      if (format === 'openai_responses') return '/responses';
+      if (format === 'anthropic_messages') return '/messages';
+      return '/chat/completions';
+    }
+
+    function collectEnhance() {
+      collectEnhanceProviderFields();
+      const panel = $('#adminContent').querySelector('.enhance-panel');
+      const got = panel ? (collect(panel).enhance || {}) : {};
+      return Object.assign({}, en, got, {
+        providers: enhProviders.map(function (p) { return Object.assign({}, p); }),
+        activeProvider: enhActiveId
+      });
+    }
+
+    function enhanceSpecText(s) {
+      return esc(String(s || '')).replace(
+        /\[[^\]\n]{1,80}\]|\([^\)\n]{1,80}\)|（[^）\n]{1,80}）|&lt;\/?[a-zA-Z][a-zA-Z0-9]*&gt;/g,
+        function (m) {
+          return '<mark class="enh-tag">' + m + '</mark>';
+        });
+    }
+
+    function syncEnhanceModelOptions() {
+      const p = enhEditingProvider();
+      const list = $('#enhanceModelList');
+      const sel = $('#enhanceModelSelect');
+      const hint = $('#enhanceModelsHint');
+      if (!list || !sel) return;
+      const models = p ? (enhModelCache[p.id] || []) : [];
+      const key = (p ? p.id : '') + '|' + models.join('\n');
+      if (enhModelRenderKey === key) return;
+      enhModelRenderKey = key;
+      list.innerHTML = models.map(function (m) {
+        return '<option value="' + esc(m) + '"></option>';
+      }).join('');
+      sel.innerHTML = '<option value="">' +
+        (models.length ? '从接口获取的模型…' : '尚未拉取模型') + '</option>' +
+        models.map(function (m) {
+          return '<option value="' + esc(m) + '">' + esc(m) + '</option>';
+        }).join('');
+      sel.disabled = !models.length;
+      if (hint) {
+        hint.textContent = models.length
+          ? '已获取 ' + models.length + ' 个模型，可直接选择或手动输入'
+          : '可手动输入模型名，也可以从供应商接口拉取';
+      }
+    }
+
+    function syncEnhanceState() {
+      const c = collectEnhance();
+      const active = enhActiveProvider();
+      const state = $('#enhanceState');
+      if (state) {
+        const ready = !!(c.enabled && active && active.baseUrl && active.model && active.apiKey &&
+          (c.fishEnabled || c.mimoEnabled));
+        state.className = 'enhance-state' + (ready ? ' is-on' : (c.enabled ? ' is-warn' : ''));
+        state.textContent = ready ? '已就绪' : (c.enabled ? '配置未完成' : '未启用');
+      }
+      syncEnhanceModelOptions();
+      const edit = enhEditingProvider();
+      const ep = $('#enhanceEndpoint');
+      if (ep) {
+        const base = String((edit && edit.baseUrl) || '').trim().replace(/\/+$/, '');
+        const suffix = enhanceEndpointPath(edit && edit.format);
+        ep.innerHTML = base
+          ? '<span>请求地址</span><code class="mono">' +
+            esc(base.slice(-suffix.length) === suffix ? base : base + suffix) + '</code>'
+          : '<span>请求地址</span><code class="mono">填写接口地址后自动拼接 ' + esc(suffix) + '</code>';
+      }
+      const forEl = $('#enhanceTestFor');
+      if (forEl) {
+        forEl.textContent = (enhanceTab === 'fish' ? 'FishAudio' : 'MiMo') + ' 提示词' +
+          (edit ? ' · ' + (edit.name || '未命名供应商') : '');
+      }
+      const testBtn = $('#btnEnhanceTest');
+      if (testBtn) testBtn.disabled = !edit || !edit.baseUrl || !edit.model;
+    }
+
+    async function fetchEnhanceModels() {
+      const p = collectEnhanceProviderFields();
+      const btn = $('#btnEnhFetchModels');
+      const hint = $('#enhanceModelsHint');
+      if (!p || !btn) return;
+      if (!String(p.baseUrl || '').trim()) { toast('先填写接口地址', 'err'); return; }
+      if (!String(p.apiKey || '').trim()) { toast('先填写 API Key；免鉴权网关可填任意占位值', 'err'); return; }
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> 拉取中';
+      if (hint) hint.textContent = '正在请求模型列表…';
+      try {
+        const r = await api.post('/api/admin/tts/enhance/models', {
+          provider: Object.assign({}, p)
+        });
+        const models = Array.isArray(r.models) ? r.models : [];
+        enhModelCache[p.id] = models;
+        enhModelRenderKey = '';
+        syncEnhanceModelOptions();
+        if (!models.length && hint) hint.textContent = '接口返回了 0 个模型，可手动输入模型名';
+        toast(models.length ? '已获取 ' + models.length + ' 个模型' : '接口没有返回模型，可手动输入', models.length ? 'ok' : 'err');
+      } catch (e) {
+        if (hint) hint.textContent = '拉取失败：' + e.message + '（仍可手动输入模型名）';
+        toast(e.message, 'err');
+      }
+      btn.disabled = false;
+      btn.textContent = '拉取模型';
+    }
+
+    function setEnhanceTab(tab) {
+      if (tab !== 'fish' && tab !== 'mimo') tab = 'fish';
+      enhanceTab = tab;
+      const tabs = $('#enhanceTabs');
+      if (tabs) {
+        tabs.querySelectorAll('[data-enh-tab]').forEach(function (b) {
+          const on = b.getAttribute('data-enh-tab') === tab;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+      }
+      $('#adminContent').querySelectorAll('[data-enh-pane]').forEach(function (p) {
+        p.classList.toggle('hidden', p.getAttribute('data-enh-pane') !== tab);
+      });
+      syncEnhanceState();
+    }
+
+    const enhTabs = $('#enhanceTabs');
+    if (enhTabs) {
+      enhTabs.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-enh-tab]');
+        if (b) setEnhanceTab(b.getAttribute('data-enh-tab'));
+      });
+    }
+    const enhPanel = $('#adminContent').querySelector('.enhance-panel');
+    if (enhPanel) {
+      enhPanel.addEventListener('input', function (e) {
+        const el = e.target.closest ? e.target.closest('[data-enh-field]') : null;
+        if (el) {
+          const p = enhEditingProvider();
+          const k = el.getAttribute('data-enh-field');
+          if (p) {
+            const v = el.type === 'number'
+              ? (el.value === '' ? 0 : Number(el.value))
+              : el.value;
+            if ((k === 'baseUrl' || k === 'format') && p[k] !== v) {
+              delete enhModelCache[p.id];
+              enhModelRenderKey = '';
+            }
+            p[k] = v;
+            if (k === 'name') {
+              const head = $('#enhanceProviderEditor');
+              const nameEl = head ? head.querySelector('.enh-provider-editor-head p') : null;
+              if (nameEl) nameEl.textContent = v || '未命名供应商';
+            }
+            if (k === 'name' || k === 'model' || k === 'baseUrl' || k === 'format') {
+              renderEnhanceProviderListOnly();
+            }
+          }
+        }
+        syncEnhanceState();
+      });
+      enhPanel.addEventListener('change', function (e) {
+        const el = e.target;
+        if (el.matches && el.matches('input[name="enhActive"]')) {
+          collectEnhanceProviderFields();
+          setEnhanceActive(el.value);
+          return;
+        }
+        if (el.id === 'enhanceModelSelect') {
+          const p = collectEnhanceProviderFields();
+          const mi = $('#enhanceProviderEditor').querySelector('[data-enh-field="model"]');
+          if (p && el.value) {
+            p.model = el.value;
+            if (mi) mi.value = el.value;
+          }
+          syncEnhanceState();
+          return;
+        }
+        if (el.matches && el.matches('[data-enh-field]')) syncEnhanceState();
+      });
+      enhPanel.addEventListener('click', async function (e) {
+        const add = e.target.closest('[data-enh-add]');
+        if (add) { newEnhanceProvider(); return; }
+        const edit = e.target.closest('[data-enh-edit]');
+        if (edit) {
+          collectEnhanceProviderFields();
+          enhEditingId = edit.getAttribute('data-enh-edit');
+          renderEnhanceProviderUI();
+          return;
+        }
+        const del = e.target.closest('[data-enh-del]');
+        if (del) { deleteEnhanceProvider(del.getAttribute('data-enh-del')); return; }
+        const act = e.target.closest('[data-enh-make-active]');
+        if (act) {
+          collectEnhanceProviderFields();
+          setEnhanceActive(act.getAttribute('data-enh-make-active'));
+          return;
+        }
+        const fetchBtn = e.target.closest('#btnEnhFetchModels');
+        if (fetchBtn) await fetchEnhanceModels();
+      });
+    }
+    $('#adminContent').querySelectorAll('[data-enh-reset]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          if (!enhanceDefaults) enhanceDefaults = await api.get('/api/admin/tts/enhance/defaults');
+          const which = btn.getAttribute('data-enh-reset');
+          const el = $('#adminContent').querySelector('[data-k="enhance.' + which + 'Prompt"]');
+          if (!el) return;
+          el.value = which === 'fish' ? enhanceDefaults.fishPrompt : enhanceDefaults.mimoPrompt;
+          syncEnhanceState();
+          toast('已恢复默认提示词，记得保存配置', 'ok');
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    const enhTestBtn = $('#btnEnhanceTest');
+    if (enhTestBtn) {
+      enhTestBtn.addEventListener('click', async function () {
+        const text = ($('#enhanceTestText').value || '').trim();
+        const out = $('#enhanceTestOut');
+        const meta = $('#enhanceTestMeta');
+        const status = $('#enhanceTestStatus');
+        if (!text) { toast('请填写测试文本', 'err'); return; }
+        const editP = collectEnhanceProviderFields();
+        if (!editP) { toast('请先添加 AI 供应商', 'err'); return; }
+        if (!String(editP.baseUrl || '').trim() || !String(editP.model || '').trim() ||
+          !String(editP.apiKey || '').trim()) {
+          toast('先补全供应商的接口地址、模型和 API Key', 'err');
+          return;
+        }
+        enhTestBtn.disabled = true;
+        enhTestBtn.innerHTML = '<span class="spinner"></span> 测试中';
+        status.textContent = '';
+        out.classList.remove('is-error');
+        out.textContent = 'AI 正在生成标签…';
+        meta.textContent = '';
+        try {
+          const promptEl = $('#adminContent').querySelector('[data-k="enhance.' + enhanceTab + 'Prompt"]');
+          const r = await api.post('/api/admin/tts/enhance/test', {
+            text: text,
+            target: enhanceTab,
+            provider: Object.assign({}, editP),
+            prompt: promptEl ? promptEl.value : ''
+          });
+          out.innerHTML = enhanceSpecText(r.output);
+          meta.textContent = (r.ms || 0) + 'ms · ' + (r.model || '') + ' · ' + enhFormatLabel(r.format);
+          status.innerHTML = '<span class="tag tag-free">AI 标签通过</span>';
+          const synthOn = $('#enhanceTestSynth');
+          const aWrap = $('#enhanceTestAudioWrap');
+          const aEl = $('#enhanceTestAudio');
+          const aMeta = $('#enhanceTestAudioMeta');
+          aEl.pause(); aEl.removeAttribute('src'); aWrap.classList.add('hidden');
+          if (synthOn && synthOn.checked) {
+            enhTestBtn.innerHTML = '<span class="spinner"></span> 合成中';
+            try {
+              const s = await api.post('/api/admin/tts/enhance/synth', { text: r.output, target: enhanceTab });
+              aEl.src = s.audio;
+              aMeta.textContent = (s.ms || 0) + 'ms · ' + (s.voice || '') + ' · ' + (s.model || '') +
+                (s.duration ? ' · ' + (s.duration / 1000).toFixed(1) + 's' : '');
+              aWrap.classList.remove('hidden');
+              aEl.play().catch(function () {});
+              status.innerHTML = '<span class="tag tag-free">测试通过</span>';
+            } catch (se) {
+              status.innerHTML = '<span class="tag tag-free">AI 标签通过</span> <span class="tag tag-off">TTS 失败：' + esc(se.message) + '</span>';
+            }
+          }
+        } catch (e) {
+          out.textContent = e.message;
+          out.classList.add('is-error');
+          status.innerHTML = '<span class="tag tag-off">测试失败</span>';
+        }
+        enhTestBtn.disabled = false;
+        enhTestBtn.textContent = '测试标签增强';
+      });
+    }
+    setEnhanceTab('fish');
 
     // 预置列表：试听、重命名、移除
     const presetList = $('#fishPresetList');
@@ -1217,8 +1758,10 @@
 
     // 从表单构建完整 tts 配置（预置音色来自结构化列表）
     function collectTTS() {
+      collectEnhanceProviderFields();
       const v = collect($('#adminContent'));
       const fishRaw = v.fish || {};
+      const enhRaw = v.enhance || {};
       const models = String(fishRaw.modelsRaw || '').split('\n')
         .map(function (x) { return x.trim(); })
         .filter(function (x, i, arr) { return x && arr.indexOf(x) === i; });
@@ -1247,6 +1790,10 @@
           presets: presets.map(function (p) {
             return { name: p.name, refId: p.refId };
           })
+        }),
+        enhance: Object.assign({}, en, enhRaw, {
+          providers: enhProviders.map(function (p) { return Object.assign({}, p); }),
+          activeProvider: enhActiveId
         })
       });
     }
@@ -1257,9 +1804,23 @@
       const r = await api.put('/api/admin/settings', s);
       SETTINGS = r.settings;
       cfgRes.settings = r.settings;
+      const ne = ((r.settings.tts || {}).enhance) || {};
+      Object.assign(en, ne);
+      enhProviders = (ne.providers || []).map(function (p) { return Object.assign({}, p); });
+      enhActiveId = ne.activeProvider || (enhProviders[0] ? enhProviders[0].id : '');
+      if (!enhProviders.some(function (p) { return p.id === enhActiveId; })) {
+        enhActiveId = enhProviders[0] ? enhProviders[0].id : '';
+      }
+      if (!enhProviders.some(function (p) { return p.id === enhEditingId; })) {
+        enhEditingId = enhActiveId;
+      }
+      enhModelCache = {};
+      enhModelRenderKey = '';
+      renderEnhanceProviderUI();
       presetDirty = false;
       const dirty = $('#fishPresetDirty');
       if (dirty) dirty.classList.add('hidden');
+      syncEnhanceState();
 
       const nt = r.settings.tts || {};
       const nf = nt.fish || {};

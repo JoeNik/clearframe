@@ -409,6 +409,9 @@ func (s *Store) loadSettings() error {
 	if cfg.TTS.Fish.DefaultModel == "" {
 		cfg.TTS.Fish.DefaultModel = cfg.TTS.Fish.Models[0]
 	}
+	// AI 标签增强是后加字段：老配置没有 enhance 时沿用出厂默认，
+	// 已保存但缺少局部字段时补齐协议、提示词与参数边界。
+	cfg.TTS.Enhance.Normalize(def.TTS.Enhance)
 	if cfg.RateLimitPerMin <= 0 {
 		cfg.RateLimitPerMin = def.RateLimitPerMin
 	}

@@ -174,24 +174,61 @@ type FishTTSConfig struct {
 	Presets      []FishVoicePreset `json:"presets"`      // 后台配置的预置音色
 }
 
+// TTSAIProvider 一个第三方 AI 供应商配置。后台可保存多个，选其中一个启用。
+type TTSAIProvider struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Format      string  `json:"format"` // openai_chat | openai_responses | anthropic_messages
+	BaseURL     string  `json:"baseUrl"`
+	APIKey      string  `json:"apiKey"`
+	Model       string  `json:"model"`
+	TimeoutSec  int     `json:"timeoutSec"`
+	MaxTokens   int     `json:"maxTokens"`
+	Temperature float64 `json:"temperature"`
+}
+
+// TTSEnhanceConfig 第三方 AI 标签增强配置。
+// 文本先经 AI 插入情绪/停顿标签，再交给 FishAudio 或 MiMo 合成。
+type TTSEnhanceConfig struct {
+	Enabled      bool            `json:"enabled"`
+	RequireLogin bool            `json:"requireLogin"`
+	FishEnabled  bool            `json:"fishEnabled"`
+	MimoEnabled  bool            `json:"mimoEnabled"`
+	Providers    []TTSAIProvider `json:"providers"`
+	// ActiveProvider 是当前启用的供应商 ID；同一时间只启用一个。
+	ActiveProvider string `json:"activeProvider"`
+	FishPrompt     string `json:"fishPrompt"`
+	MimoPrompt     string `json:"mimoPrompt"`
+
+	// 旧版单供应商字段，仅用于读取旧配置后迁移到 Providers。
+	LegacyFormat      string  `json:"format,omitempty"`
+	LegacyBaseURL     string  `json:"baseUrl,omitempty"`
+	LegacyAPIKey      string  `json:"apiKey,omitempty"`
+	LegacyModel       string  `json:"model,omitempty"`
+	LegacyTimeoutSec  int     `json:"timeoutSec,omitempty"`
+	LegacyMaxTokens   int     `json:"maxTokens,omitempty"`
+	LegacyTemperature float64 `json:"temperature,omitempty"`
+}
+
 // TTSConfig 音色工坊配置（MiMo 与 FishAudio 双供应商）
 type TTSConfig struct {
-	Enabled       bool          `json:"enabled"`
-	Provider      string        `json:"provider"` // 默认供应商：mimo | fish
-	MimoEnabled   bool          `json:"mimoEnabled"`
-	BaseURL       string        `json:"baseUrl"`
-	APIKey        string        `json:"apiKey"`
-	Model         string        `json:"model"`
-	DesignModel   string        `json:"designModel"`
-	PresetModel   string        `json:"presetModel"`
-	DefaultVoice  string        `json:"defaultVoice"`
-	MaxUploadMB   int           `json:"maxUploadMb"`
-	MaxVideoMB    int           `json:"maxVideoMb"`
-	MaxChars      int           `json:"maxChars"`
-	TimeoutSec    int           `json:"timeoutSec"`
-	GuestAllowed  bool          `json:"guestAllowed"`
-	KeepRenderDay int           `json:"keepRenderDays"`
-	Fish          FishTTSConfig `json:"fish"`
+	Enabled       bool             `json:"enabled"`
+	Provider      string           `json:"provider"` // 默认供应商：mimo | fish
+	MimoEnabled   bool             `json:"mimoEnabled"`
+	BaseURL       string           `json:"baseUrl"`
+	APIKey        string           `json:"apiKey"`
+	Model         string           `json:"model"`
+	DesignModel   string           `json:"designModel"`
+	PresetModel   string           `json:"presetModel"`
+	DefaultVoice  string           `json:"defaultVoice"`
+	MaxUploadMB   int              `json:"maxUploadMb"`
+	MaxVideoMB    int              `json:"maxVideoMb"`
+	MaxChars      int              `json:"maxChars"`
+	TimeoutSec    int              `json:"timeoutSec"`
+	GuestAllowed  bool             `json:"guestAllowed"`
+	KeepRenderDay int              `json:"keepRenderDays"`
+	Fish          FishTTSConfig    `json:"fish"`
+	Enhance       TTSEnhanceConfig `json:"enhance"`
 }
 
 // Settings 全站配置
@@ -306,6 +343,14 @@ func DefaultSettings() Settings {
 				Models:       []string{"s3-pro", "s3-pro-free", "s2.1-pro", "s2-pro"},
 				DefaultModel: "s3-pro",
 				Presets:      []FishVoicePreset{},
+			},
+			Enhance: TTSEnhanceConfig{
+				Enabled:      false,
+				RequireLogin: true,
+				FishEnabled:  true,
+				MimoEnabled:  true,
+				FishPrompt:   DefaultFishEnhancePrompt,
+				MimoPrompt:   DefaultMimoEnhancePrompt,
 			},
 		},
 	}
