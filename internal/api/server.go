@@ -29,6 +29,7 @@ type Server struct {
 	publicDir string
 	mux       *http.ServeMux
 	syncMu    sync.Mutex
+	assetVer  string
 }
 
 // New 构造服务
@@ -44,6 +45,7 @@ func New(st *store.Store, assets embed.FS) *Server {
 		guard:    newLoginGuard(),
 		guest:    newDayCounter(),
 		trustFwd: os.Getenv("TRUST_PROXY") == "1",
+		assetVer: assetVersion(mustSub(sub, "assets")),
 	}
 	s.routes()
 	go s.housekeeping()
@@ -85,6 +87,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/public/interfaces/{slug}", s.handlePublicInterface)
 	m.HandleFunc("POST /api/public/playground", s.handlePlayground)
 	m.HandleFunc("GET /api/public/health", s.handleHealth)
+	m.HandleFunc("GET /api/public/music/audio", s.handleMusicAudio)
+	m.HandleFunc("HEAD /api/public/music/audio", s.handleMusicAudio)
 
 	// ---- 账号 ----
 	m.HandleFunc("POST /api/auth/login", s.handleLogin)
@@ -182,7 +186,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/admin/sync", adm(s.handleAdminSync))
 
 	// ---- 静态资源 ----
-	m.Handle("GET /assets/", http.StripPrefix("/assets/", noDir(http.FileServer(http.FS(mustSub(s.web, "assets"))))))
+	m.Handle("GET /assets/", http.StripPrefix("/assets/", noDir(cacheAssets(mustSub(s.web, "assets")))))
 	m.HandleFunc("GET /favicon.ico", s.handleFavicon)
 	m.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -229,6 +233,9 @@ func (s *Server) page(name string) http.HandlerFunc {
 		if err != nil {
 			http.NotFound(w, r)
 			return
+		}
+		if strings.HasSuffix(strings.ToLower(name), ".html") {
+			data = versionAssets(data, s.assetVer)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")

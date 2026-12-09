@@ -823,12 +823,8 @@
         emailTestBtn.disabled = true;
         out.innerHTML = '<span class="spinner"></span> 保存配置并发送测试邮件…';
         try {
-          const v = collect($('#adminContent'));
-          v.adminIpAllow = (v.adminIpAllowRaw || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
-          delete v.adminIpAllowRaw;
-          v.tts = Object.assign({}, s.tts, { enabled: !!(s.tts && s.tts.enabled) });
-          const r = await api.put('/api/admin/settings', v);
-          SETTINGS = r.settings;
+          const v = settingsPayload();
+          await putSettings(v);
           await api.post('/api/admin/email-test', { to: to.trim() });
           out.innerHTML = '<span class="tag tag-free">已发送</span> <span style="margin-left:6px">' +
             '测试邮件已发往 ' + esc(to.trim()) + '，请查收（垃圾箱也看一眼）</span>';
@@ -864,23 +860,67 @@
       });
     }
 
-    $('#setSave').addEventListener('click', async function () {
+    // 表单里的 emailTestTo 只用于发测试邮件，不属于 Settings；ttsEnabled
+    // 是 tts.enabled 的界面替身。提交前都要剔掉，否则后端开启的
+    // DisallowUnknownFields 会拒绝整个保存请求，所有设置都存不进去。
+    function settingsPayload() {
       const v = collect($('#adminContent'));
       v.adminIpAllow = (v.adminIpAllowRaw || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
       delete v.adminIpAllowRaw;
+      delete v.emailTestTo;
       v.tts = Object.assign({}, s.tts, { enabled: !!v.ttsEnabled });
       delete v.ttsEnabled;
+      return v;
+    }
+
+    async function putSettings(payload) {
+      const r = await api.put('/api/admin/settings', payload);
+      if (r && r.settings) Object.assign(s, r.settings);
+      return r;
+    }
+
+    $('#setSave').addEventListener('click', async function () {
       const btn = $('#setSave');
       btn.disabled = true;
       btn.innerHTML = '<span class="spinner"></span> 保存中';
       try {
-        const r = await api.put('/api/admin/settings', v);
-        SETTINGS = r.settings;
+        await putSettings(settingsPayload());
         $('#setStatus').textContent = '已保存 · ' + new Date().toLocaleTimeString('zh-CN');
         toast('设置已保存', 'ok');
-      } catch (e) { toast(e.message, 'err'); }
+      } catch (e) {
+        $('#setStatus').textContent = '保存失败：' + e.message;
+        toast(e.message, 'err');
+      }
       btn.disabled = false;
       btn.textContent = '保存设置';
+    });
+
+    // 「前台功能」开关改完立即保存：这类开关用户预期即时生效，
+    // 不能要求再滚到底部点一次保存。只提交变化的字段，由后端合并。
+    ['capabilitiesEnabled', 'authorsEnabled', 'ttsEnabled'].forEach(function (k) {
+      const el = $('#adminContent').querySelector('input[data-k="' + k + '"]');
+      if (!el) return;
+      el.addEventListener('change', async function () {
+        const on = el.checked;
+        let payload;
+        if (k === 'ttsEnabled') {
+          payload = { tts: Object.assign({}, s.tts, { enabled: on }) };
+        } else {
+          payload = {};
+          payload[k] = on;
+        }
+        el.disabled = true;
+        try {
+          await putSettings(payload);
+          const status = $('#setStatus');
+          if (status) status.textContent = '功能开关已保存 · ' + new Date().toLocaleTimeString('zh-CN');
+          toast('已保存，前台立即生效', 'ok');
+        } catch (e) {
+          el.checked = !on;
+          toast(e.message, 'err');
+        }
+        el.disabled = false;
+      });
     });
   }
 

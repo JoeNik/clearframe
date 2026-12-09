@@ -174,7 +174,7 @@
     { key: 'search', label: '搜歌', hint: '歌名 / 歌手', icon: 'search', type: 'search',
       input: '搜索关键词', placeholder: '输入歌名、歌手或歌词',
       action: '搜索', loading: '正在搜索',
-      tip: '输入歌名或歌手即可，按回车开始搜索。结果里的「播放」会直接取回音频。' },
+      tip: '输入歌名或歌手即可，按回车开始搜索。结果里的「播放」会直接播放。' },
     { key: 'song', label: '歌曲信息', hint: '链接 / 歌曲 ID', icon: 'wave', type: 'json',
       input: '歌曲链接或 ID', placeholder: '粘贴链接或输入歌曲 ID',
       action: '查看', loading: '正在读取歌曲',
@@ -209,6 +209,7 @@
     last: null,
     stack: [],
     tracks: {},
+    details: {},
     ctx: null,
     currentLine: -1
   };
@@ -222,6 +223,44 @@
     // 页面 CSP 只放行 https 图片/媒体；上游偶尔返回 http，统一升级
     if (/^http:\/\//i.test(s)) return 'https://' + s.slice(7);
     return s;
+  }
+
+  function isNeteaseOuterURL(u) {
+    try {
+      const x = new URL(String(u || '').trim());
+      return /(^|\.)music\.163\.com$/i.test(x.hostname) && x.pathname.indexOf('/song/media/') === 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 所有音频都经本站转发：跨域 <a download> 会被浏览器忽略；网易云的跳转链接
+  // 在版权受限时还会返回 HTML，直接交给 <audio> 会报格式错误。
+  function musicAudioURL(u) {
+    const s = String(u || '').trim();
+    if (!/^https?:\/\//i.test(s)) return s;
+    return '/api/public/music/audio?url=' + encodeURIComponent(s);
+  }
+
+  function musicDownloadURL(u, name) {
+    const s = String(u || '').trim();
+    if (!/^https?:\/\//i.test(s)) return s;
+    return '/api/public/music/audio?download=1&name=' + encodeURIComponent(name || 'music') +
+      '&url=' + encodeURIComponent(s);
+  }
+
+  function musicFileName(name, u, label) {
+    let base = String(name || 'music').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!base) base = 'music';
+    if (base.length > 80) base = base.slice(0, 80).trim() || 'music';
+    let ext = 'mp3';
+    try {
+      const m = new URL(u).pathname.match(/\.(mp3|flac|m4a|aac|ogg|wav)$/i);
+      if (m) ext = m[1].toLowerCase();
+      else if (/flac|lossless/i.test(String(label || ''))) ext = 'flac';
+    } catch (e) {}
+    if (!new RegExp('\\.' + ext + '$', 'i').test(base)) base += '.' + ext;
+    return base;
   }
 
   function fmtMs(msv) {
@@ -500,6 +539,10 @@
         text: res.text
       };
       renderMusicOutput();
+      if (opts.autoplay) {
+        const audio = document.getElementById('musicAudio');
+        if (audio) audio.play().catch(function () {});
+      }
       const wrap = $('#capResult');
       if (wrap) wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) {
@@ -578,6 +621,8 @@
       '<div class="music-track-actions">' +
         '<button type="button" class="music-mini is-primary" data-music-act="play" data-id="' + esc(id) + '"' + disabled + '>' +
           icon('play', 11) + ' 播放</button>' +
+        '<button type="button" class="music-mini" data-music-act="download" data-id="' + esc(id) + '"' + disabled + '>' +
+          icon('download', 11) + ' 下载</button>' +
         '<button type="button" class="music-mini" data-music-act="lyric" data-id="' + esc(id) + '"' + disabled + '>歌词</button>' +
       '</div>' +
     '</article>';
@@ -591,7 +636,7 @@
       '<header class="music-sheet-head">' +
         '<div><span class="music-overline">搜索完成</span>' +
           '<h2>「' + esc(query || '搜索结果') + '」</h2>' +
-          '<p>找到 ' + total + ' 首，当前展示 ' + songs.length + ' 首。点「播放」直接取回音频地址。</p></div>' +
+          '<p>找到 ' + total + ' 首，当前展示 ' + songs.length + ' 首。点「播放」在本页展开播放器，「下载」直接保存音频，不用跳详情页。</p></div>' +
         '<span class="music-head-badge">' + icon('search', 14) + ' 搜索结果</span>' +
       '</header>' +
       '<div class="music-tracks">' + list + '</div>' +
@@ -642,10 +687,16 @@
     const title = s.name || s.title || '未命名歌曲';
     const singer = s.singer || s.artist || '未知歌手';
     const cover = safeURL(s.pic || s.cover);
-    const audio = safeURL(s.url || s.play_url);
+    const audio = String(s.url || s.play_url || '').trim();
+    const downloadName = title + (singer && singer !== '未知歌手' ? ' - ' + singer : '');
+    const playSrc = musicAudioURL(audio);
+    const downloadHref = musicDownloadURL(audio, downloadName);
+    const downloadFileName = musicFileName(downloadName, audio, s.label || s.level);
+    const restricted = !!audio && isNeteaseOuterURL(audio);
     const tags = [];
     if (s.label) tags.push('<span class="tag tag-accent">' + esc(s.label) + '</span>');
     else if (s.level) tags.push('<span class="tag tag-accent">' + esc(s.level) + '</span>');
+    if (restricted) tags.push('<span class="tag tag-off">版权受限</span>');
     if (s.br) tags.push('<span class="tag">' + Math.round(Number(s.br) / 1000) + ' kbps</span>');
     if (s.size_label || s.size) tags.push('<span class="tag">' + esc(s.size_label || bytes(s.size)) + '</span>');
     if (s.id != null) tags.push('<span class="tag">ID ' + esc(String(s.id)) + '</span>');
@@ -653,8 +704,9 @@
     const lyricHTML = musicLyricsHTML(s.lrc || s.lyric || '', s.tlyric || '',
       s.romalrc || '', s.klyric || '', { open: false });
     const actions = [];
-    if (audio) {
-      actions.push('<a class="music-btn is-primary" href="' + esc(audio) + '" target="_blank" rel="noopener" download>' +
+    if (audio && !restricted) {
+      actions.push('<a class="music-btn is-primary" href="' + esc(downloadHref) + '" download="' +
+        esc(downloadFileName) + '" data-music-download="1">' +
         icon('download', 14) + ' 下载音频</a>');
       actions.push('<button class="music-btn" type="button" data-music-act="copy-url" data-copy="' + esc(audio) + '">' +
         icon('copy', 14) + ' 复制直链</button>');
@@ -664,6 +716,12 @@
         encodeURIComponent(String(s.id)) + '" target="_blank" rel="noopener">在网易云打开</a>');
     }
 
+    const playerHTML = !audio
+      ? '<div class="music-note">这次返回没有播放地址，可能受版权或上游限制。可以换个音质档位再试。</div>'
+      : restricted
+        ? '<div class="music-note">这首歌上游只返回了网易云版权跳转链接，当前接口没有 VIP 权限，拿不到音频。可以返回搜索结果，换一个翻唱或合唱版本。</div>'
+        : '<audio id="musicAudio" controls preload="metadata" src="' + esc(playSrc) + '"></audio>';
+
     return '<section class="music-song">' +
       '<div class="music-song-main">' +
         '<div class="music-song-cover">' + coverInner(cover, 40) + '</div>' +
@@ -672,9 +730,7 @@
           '<h2>' + esc(title) + '</h2>' +
           '<p class="music-song-by">' + esc(singer) + (s.album ? ' · ' + esc(s.album) : '') + '</p>' +
           (tags.length ? '<div class="music-song-tags">' + tags.join('') + '</div>' : '') +
-          (audio
-            ? '<audio id="musicAudio" controls preload="metadata" src="' + esc(audio) + '"></audio>'
-            : '<div class="music-note">这次返回没有播放地址，可能受版权或上游限制。可以换个音质档位再试。</div>') +
+          playerHTML +
           '<div class="music-song-actions">' + actions.join('') + '</div>' +
         '</div>' +
       '</div>' +
@@ -694,19 +750,28 @@
       '</div></header></section>';
     }
     const cards = urls.map(function (u) {
-      const src = safeURL(u.url);
+      const src = String(u.url || '').trim();
       const label = u.label || u.level || '音频';
+      const downloadName = label + (query ? ' - ' + query : '');
+      const playSrc = musicAudioURL(src);
+      const downloadHref = musicDownloadURL(src, downloadName);
+      const downloadFileName = musicFileName(downloadName, src, label);
+      const restricted = !src || isNeteaseOuterURL(src);
       return '<div class="music-url-card">' +
         '<div class="music-url-head"><span class="tag tag-accent">' + esc(label) + '</span>' +
+          (isNeteaseOuterURL(src) ? '<span class="tag tag-off">版权受限</span>' : '') +
           '<b>' + (u.br ? Math.round(Number(u.br) / 1000) + ' kbps' : '播放地址') + '</b>' +
           '<span>' + esc(u.size_label || (u.size ? bytes(u.size) : '')) + '</span></div>' +
-        '<audio controls preload="metadata" src="' + esc(src) + '"></audio>' +
-        '<div class="music-url-actions">' +
-          '<a class="music-btn is-primary" href="' + esc(src) + '" target="_blank" rel="noopener" download>' +
-            icon('download', 14) + ' 下载音频</a>' +
-          '<button class="music-btn" type="button" data-music-act="copy-url" data-copy="' + esc(src) + '">' +
-            icon('copy', 14) + ' 复制直链</button>' +
-        '</div>' +
+        (restricted
+          ? '<div class="music-note">这个音质只返回了网易云版权跳转链接，当前接口拿不到音频。换一个音质或换一首歌试试。</div>'
+          : '<audio controls preload="metadata" src="' + esc(playSrc) + '"></audio>' +
+            '<div class="music-url-actions">' +
+              '<a class="music-btn is-primary" href="' + esc(downloadHref) + '" download="' +
+                esc(downloadFileName) + '" data-music-download="1">' +
+                icon('download', 14) + ' 下载音频</a>' +
+              '<button class="music-btn" type="button" data-music-act="copy-url" data-copy="' + esc(src) + '">' +
+                icon('copy', 14) + ' 复制直链</button>' +
+            '</div>') +
       '</div>';
     }).join('');
     return '<section class="music-sheet">' +
@@ -833,6 +898,31 @@
   }
 
   function bindMusicAudio() {
+    $$('#capResult audio').forEach(function (audio) {
+      if (audio.getAttribute('data-audio-bound') === '1') return;
+      audio.setAttribute('data-audio-bound', '1');
+      audio.addEventListener('error', function () {
+        if (audio.getAttribute('data-audio-failed') === '1') return;
+        audio.setAttribute('data-audio-failed', '1');
+        const holder = audio.closest('.music-song-info') || audio.closest('.music-url-card') ||
+          audio.closest('.music-track-inline');
+        if (holder) {
+          $$('[data-music-download]', holder).forEach(function (el) {
+            el.setAttribute('aria-disabled', 'true');
+            el.classList.add('is-disabled');
+          });
+        }
+        let note = holder ? holder.querySelector('.music-note') : null;
+        if (!note) {
+          note = document.createElement('div');
+          note.className = 'music-note';
+          audio.insertAdjacentElement('afterend', note);
+        }
+        note.textContent = '音频加载失败，可能受版权限制或链接已过期。可以换一首，或在网易云打开。';
+        audio.hidden = true;
+      });
+    });
+
     const audio = document.getElementById('musicAudio');
     if (!audio) return;
     const lines = $$('.music-lyric-line[data-t]', $('#capResult'));
@@ -883,7 +973,131 @@
     window.scrollTo({ top: prev.scrollY || 0, behavior: 'smooth' });
   }
 
-  function openMusicTrack(id, target) {
+  // ---------- 搜索结果内联播放 / 下载 ----------
+  // 搜索结果只有歌曲元数据，音频地址要再查一次歌曲详情。结果按 ID 缓存在
+  // MUSIC.details，播放、下载、歌词共用，重复点击不再打上游。
+  async function ensureTrackDetail(id) {
+    const key = String(id);
+    if (MUSIC.details[key]) return MUSIC.details[key];
+    const known = MUSIC.tracks[key];
+    if (known && (known.url || known.play_url)) {
+      MUSIC.details[key] = known;
+      return known;
+    }
+    const q = $('#musicQuality');
+    const res = await musicFetch({ type: 'json', id: key, level: q ? q.value : 'standard' });
+    let s = res.payload;
+    if (Array.isArray(s)) s = s[0];
+    if (!s || typeof s !== 'object') throw new Error('没有拿到歌曲信息，换一首试试');
+    MUSIC.details[key] = s;
+    rememberTrack(s);
+    return s;
+  }
+
+  function trackInlineHTML(s, id, mode) {
+    const title = s.name || s.title || '未命名歌曲';
+    const singer = s.singer || s.artist || '未知歌手';
+    const audio = String(s.url || s.play_url || '').trim();
+    const restricted = !!audio && isNeteaseOuterURL(audio);
+    const name = musicFileName(title + (singer && singer !== '未知歌手' ? ' - ' + singer : ''),
+      audio, s.label || s.level);
+    let body;
+    if (!audio) {
+      body = '<div class="music-note">这次返回没有播放地址，可能受版权或上游限制。换一个音质档位或换一首试试。</div>';
+    } else if (restricted) {
+      body = '<div class="music-note">这首歌上游只返回了网易云版权跳转链接，当前接口没有 VIP 权限，拿不到音频。换一个翻唱或合唱版本试试。</div>';
+    } else {
+      body = '<audio controls preload="metadata"' + (mode === 'play' ? ' autoplay' : '') +
+          ' src="' + esc(musicAudioURL(audio)) + '"></audio>' +
+        '<div class="music-track-inline-actions">' +
+          '<a class="music-mini is-primary" href="' + esc(musicDownloadURL(audio, name)) + '" download="' +
+            esc(name) + '" data-music-download="1">' + icon('download', 11) + ' 下载音频</a>' +
+          '<button type="button" class="music-mini" data-music-act="copy-url" data-copy="' + esc(audio) + '">' +
+            icon('copy', 11) + ' 复制直链</button>' +
+          '<button type="button" class="music-mini" data-music-act="info-by-id" data-id="' + esc(String(id)) + '">完整信息</button>' +
+        '</div>';
+    }
+    const lyrics = musicLyricsHTML(s.lrc || s.lyric || '', s.tlyric || '', s.romalrc || '',
+      s.klyric || '', { open: mode === 'lyric' });
+    return '<div class="music-track-inline" data-mode="' + esc(mode) + '">' + body + lyrics + '</div>';
+  }
+
+  function closeTrackInline(exceptRow) {
+    $$('.music-track-inline', $('#capResult')).forEach(function (el) {
+      if (exceptRow && el.closest('.music-track') === exceptRow) return;
+      const a = el.querySelector('audio');
+      if (a) { a.pause(); a.removeAttribute('src'); }
+      el.remove();
+    });
+  }
+
+  async function openTrackInline(btn, mode) {
+    const id = btn.getAttribute('data-id');
+    if (!id) return;
+    const row = btn.closest('.music-track');
+    if (!row) return;
+    const current = row.querySelector('.music-track-inline');
+    if (current && current.getAttribute('data-mode') === mode) {
+      const a = current.querySelector('audio');
+      if (a) a.pause();
+      current.remove();
+      return;
+    }
+    closeTrackInline(row);
+    if (current) current.remove();
+
+    const panel = document.createElement('div');
+    panel.className = 'music-track-inline is-loading';
+    panel.setAttribute('data-mode', mode);
+    panel.innerHTML = '<div class="music-inline-loading"><span class="spinner"></span> 正在读取音频…</div>';
+    row.appendChild(panel);
+    try {
+      const s = await ensureTrackDetail(id);
+      panel.outerHTML = trackInlineHTML(s, id, mode);
+      const opened = row.querySelector('.music-track-inline');
+      if (opened && mode === 'lyric') opened.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      bindMusicAudio();
+    } catch (e) {
+      panel.classList.remove('is-loading');
+      panel.innerHTML = '<div class="music-note">' + esc(e.message) + '</div>' +
+        '<div class="music-track-inline-actions">' +
+          '<button type="button" class="music-mini" data-music-act="info-by-id" data-id="' + esc(id) + '">打开详情页</button>' +
+        '</div>';
+    }
+  }
+
+  async function downloadTrackInline(btn) {
+    const id = btn.getAttribute('data-id');
+    if (!id) return;
+    const old = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = '准备中…';
+    try {
+      const s = await ensureTrackDetail(id);
+      const audio = String(s.url || s.play_url || '').trim();
+      if (!audio) throw new Error('这次返回没有播放地址，可能受版权限制');
+      if (isNeteaseOuterURL(audio)) throw new Error('这首歌受版权限制，当前接口拿不到音频');
+      const title = s.name || s.title || 'music';
+      const singer = s.singer || s.artist || '';
+      const name = musicFileName(title + (singer && singer !== '未知歌手' ? ' - ' + singer : ''),
+        audio, s.label || s.level);
+      const a = document.createElement('a');
+      a.href = musicDownloadURL(audio, name);
+      a.download = name;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('已开始下载：' + name, 'ok', 4000);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+    btn.disabled = false;
+    btn.innerHTML = old;
+  }
+
+  function openMusicTrack(id, target, autoplay) {
     if (!id) return;
     const modeKey = target === 'lyric' ? 'lyric' : 'song';
     if (MUSIC.last && /^(search|playlist|album)$/.test(MUSIC.last.mode.key)) {
@@ -898,7 +1112,14 @@
     setMusicMode(modeKey);
     const input = $('#musicQuery');
     if (input) input.value = String(id);
-    musicRun({ keepStack: true });
+    musicRun({ keepStack: true, autoplay: !!autoplay });
+  }
+
+  function handleMusicDownload(e, link) {
+    if (link.getAttribute('aria-disabled') === 'true') {
+      e.preventDefault();
+      toast('这首歌暂时拿不到音频，可能受版权限制', 'err');
+    }
   }
 
   function bindMusicEvents() {
@@ -964,12 +1185,19 @@
 
     const result = $('#capResult');
     result.addEventListener('click', function (e) {
+      const dl = e.target.closest('[data-music-download]');
+      if (dl) {
+        handleMusicDownload(e, dl);
+        return;
+      }
       const el = e.target.closest('[data-music-act]');
       if (!el) return;
       const act = el.getAttribute('data-music-act');
       if (act === 'back') { restoreMusicBack(); return; }
-      if (act === 'play' || act === 'info-by-id') { openMusicTrack(el.getAttribute('data-id'), 'song'); return; }
-      if (act === 'lyric') { openMusicTrack(el.getAttribute('data-id'), 'lyric'); return; }
+      if (act === 'play') { openTrackInline(el, 'play'); return; }
+      if (act === 'download') { downloadTrackInline(el); return; }
+      if (act === 'info-by-id') { openMusicTrack(el.getAttribute('data-id'), 'song'); return; }
+      if (act === 'lyric') { openTrackInline(el, 'lyric'); return; }
       if (act === 'copy-id') { copy(el.getAttribute('data-id'), '歌曲 ID 已复制'); return; }
       if (act === 'copy-url') { copy(el.getAttribute('data-copy'), '播放直链已复制'); return; }
       if (act === 'copy-raw') {

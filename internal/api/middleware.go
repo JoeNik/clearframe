@@ -317,6 +317,12 @@ func (s *Server) limitMW(next http.Handler) http.Handler {
 				writeErr(w, http.StatusTooManyRequests, "rate_limited", "调试请求过于频繁")
 				return
 			}
+		case strings.HasPrefix(path, "/api/public/music/audio"):
+			// 音频播放器会为拖动进度条发多次 Range 请求，单独给一个宽松一点的桶。
+			if !s.limiter.allow("music:"+ip, 120, 30) {
+				writeErr(w, http.StatusTooManyRequests, "rate_limited", "音频请求过于频繁，请稍后再试")
+				return
+			}
 		case strings.HasPrefix(path, "/v1/"):
 			// 网关：按 IP 令牌桶，速率沿用全局配置
 			if !s.limiter.allow("gw:"+ip, cfg.RateLimitPerMin, cfg.RateLimitBurst) {
