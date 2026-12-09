@@ -202,18 +202,40 @@
   }
 
   // ---------- shell ----------
+  // 品牌标识：取景框 + 声波。深色线框与荧光底块在浅色/深色背景上都能立住。
+  function brandMarkHTML() {
+    return '<span class="brand-mark" aria-hidden="true">' +
+      '<svg viewBox="0 0 32 32" fill="none">' +
+      '<path d="M11 6H8.5A2.5 2.5 0 0 0 6 8.5V11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M21 6h2.5A2.5 2.5 0 0 1 26 8.5V11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M6 21v2.5A2.5 2.5 0 0 0 8.5 26H11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M26 21v2.5a2.5 2.5 0 0 1-2.5 2.5H21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M10 15.5h3l2-4.8 3 10 2-5.2h2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg></span>';
+  }
+
   function brandHTML(site, href) {
-    return '<a class="brand" href="' + (href || '/') + '">' +
-      '<span class="brand-mark">' + esc(site.logoText || '清') + '</span>' +
-      '<span class="brand-name">' + esc(site.name || '清影') + '</span></a>';
+    const full = site.name || '清影';
+    const cut = full.indexOf(' ');
+    const main = cut > 0 ? full.slice(0, cut) : full;
+    const sub = cut > 0 ? full.slice(cut + 1).trim() : '';
+    return '<a class="brand" href="' + (href || '/') + '" aria-label="' + esc(full) + '">' +
+      brandMarkHTML() +
+      '<span class="brand-name">' + esc(main) + '</span>' +
+      (sub ? '<span class="brand-en">' + esc(sub) + '</span>' : '') + '</a>';
   }
 
   function renderHeader(el, site, active, me) {
     if (!el) return;
-    const nav = [['/#capabilities', '能力', 'caps']];
+    const hasCaps = site.capabilitiesEnabled !== false;
+    const hasAuthors = site.authorsEnabled !== false && !!me;
+    const hasTTS = site.ttsEnabled !== false;
+    const nav = [];
+    if (hasCaps) nav.push(['/#capabilities', '能力', 'caps']);
     // 「我的作者」只对登录用户展示：关注与作品快照按账号保存
-    if (me) nav.push(['/authors', '我的作者', 'authors']);
-    nav.push(['/tts', '音色工坊', 'tts'], ['/#about', '关于', 'about']);
+    if (hasAuthors) nav.push(['/authors', '我的作者', 'authors']);
+    if (hasTTS) nav.push(['/tts', '音色工坊', 'tts']);
+    nav.push(['/#about', '关于', 'about']);
     const navHTML = nav.map(function (n) {
       return '<a href="' + n[0] + '" class="' + (active === n[2] ? 'active' : '') + '">' + n[1] + '</a>';
     }).join('');
@@ -250,6 +272,11 @@
 
   function renderFooter(el, site) {
     if (!el) return;
+    const hasCaps = site.capabilitiesEnabled !== false;
+    const hasTTS = site.ttsEnabled !== false;
+    const toolLinks = (hasCaps ? '<a href="/#capabilities">能力清单</a>' : '') +
+      (hasTTS ? '<a href="/tts">音色工坊</a>' : '') +
+      '<a href="/#top">开始解析</a>';
     el.className = 'footer';
     el.innerHTML =
       '<div class="footer-inner">' +
@@ -257,8 +284,7 @@
       '<p>为个人工作流定制的安静工具台 —— 解析、洞察、生成，皆在一处。</p>' +
       '<p class="footer-fine">部分能力来自第三方平台，仅供个人学习与研究，请勿用于商业用途。</p></div>' +
       '<div class="footer-cols">' +
-      '<div class="footer-col"><h4>能力</h4>' +
-      '<a href="/#capabilities">能力清单</a><a href="/tts">音色工坊</a><a href="/#top">开始解析</a></div>' +
+      '<div class="footer-col"><h4>工具</h4>' + toolLinks + '</div>' +
       '<div class="footer-col"><h4>说明</h4>' +
       '<a href="/#about">使用须知</a><a href="/#about">免责声明</a>' +
       '<a href="/api/public/health" target="_blank" rel="noopener">服务状态</a></div>' +

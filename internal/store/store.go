@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS interfaces (
   popularity INTEGER NOT NULL DEFAULT 0,
   tags TEXT NOT NULL DEFAULT '',
   sort INTEGER NOT NULL DEFAULT 0,
+  first_seen_at INTEGER NOT NULL DEFAULT 0,
+  adapted INTEGER NOT NULL DEFAULT 1,
+  auto_offline INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -151,6 +154,8 @@ CREATE TABLE IF NOT EXISTS voices (
   duration_ms INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'upload',
   note TEXT NOT NULL DEFAULT '',
+  fish_model_id TEXT NOT NULL DEFAULT '',
+  published INTEGER NOT NULL DEFAULT 0,
   audio BLOB,
   created_at INTEGER NOT NULL
 );
@@ -161,6 +166,7 @@ CREATE TABLE IF NOT EXISTS renders (
   owner TEXT NOT NULL DEFAULT '',
   voice_id INTEGER NOT NULL DEFAULT 0,
   voice_name TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
   text TEXT NOT NULL DEFAULT '',
   style TEXT NOT NULL DEFAULT '',
   format TEXT NOT NULL DEFAULT 'wav',
@@ -293,9 +299,22 @@ func (s *Store) migrate() error {
 		{"users", "must_change_pass", "INTEGER NOT NULL DEFAULT 0"},
 		// 找回密码 / 邮箱绑定依赖的邮箱字段
 		{"users", "email", "TEXT NOT NULL DEFAULT ''"},
+		// FishAudio 持久克隆模型：首次用 FishAudio 合成时惰性创建
+		{"voices", "fish_model_id", "TEXT NOT NULL DEFAULT ''"},
+		// 管理员发布的公共克隆音色：发布后所有用户都能在目录里看到
+		{"voices", "published", "INTEGER NOT NULL DEFAULT 0"},
+		// 合成记录使用的模型：文件名与记录标题按「音色 + 模型」展示
+		{"renders", "model", "TEXT NOT NULL DEFAULT ''"},
+		// 上游同步发现的新接口：首次发现时间与管理员适配状态
+		{"interfaces", "first_seen_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"interfaces", "adapted", "INTEGER NOT NULL DEFAULT 1"},
+		// 上游转收费自动下线标记；管理员手动重新上线时清除，避免反复被定时任务下线
+		{"interfaces", "auto_offline", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		_, _ = s.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.def)
 	}
+	// 老库没有 first_seen_at：用创建时间补齐，避免全部被误判成新接口
+	_, _ = s.db.Exec(`UPDATE interfaces SET first_seen_at = created_at WHERE first_seen_at = 0`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_iface_path ON interfaces(path)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`)
 	return nil
@@ -323,6 +342,9 @@ func (s *Store) loadSettings() error {
 	if cfg.TTS.MaxUploadMB <= 0 {
 		cfg.TTS.MaxUploadMB = def.TTS.MaxUploadMB
 	}
+	if cfg.TTS.MaxVideoMB <= 0 {
+		cfg.TTS.MaxVideoMB = def.TTS.MaxVideoMB
+	}
 	if cfg.TTS.MaxChars <= 0 {
 		cfg.TTS.MaxChars = def.TTS.MaxChars
 	}
@@ -335,6 +357,18 @@ func (s *Store) loadSettings() error {
 	if cfg.TTS.Model == "" {
 		cfg.TTS.Model = def.TTS.Model
 	}
+	if cfg.TTS.Provider != "fish" {
+		cfg.TTS.Provider = "mimo"
+	}
+	if cfg.TTS.Fish.BaseURL == "" {
+		cfg.TTS.Fish.BaseURL = def.TTS.Fish.BaseURL
+	}
+	if len(cfg.TTS.Fish.Models) == 0 {
+		cfg.TTS.Fish.Models = def.TTS.Fish.Models
+	}
+	if cfg.TTS.Fish.DefaultModel == "" {
+		cfg.TTS.Fish.DefaultModel = cfg.TTS.Fish.Models[0]
+	}
 	if cfg.RateLimitPerMin <= 0 {
 		cfg.RateLimitPerMin = def.RateLimitPerMin
 	}
@@ -346,6 +380,12 @@ func (s *Store) loadSettings() error {
 	}
 	if cfg.SessionTTLHours <= 0 {
 		cfg.SessionTTLHours = def.SessionTTLHours
+	}
+	if cfg.UpstreamSyncIntervalMin <= 0 {
+		cfg.UpstreamSyncIntervalMin = def.UpstreamSyncIntervalMin
+	}
+	if cfg.UpstreamSyncIntervalMin > 7*24*60 {
+		cfg.UpstreamSyncIntervalMin = 7 * 24 * 60
 	}
 	if cfg.SMTPPort <= 0 {
 		cfg.SMTPPort = def.SMTPPort
@@ -378,6 +418,16 @@ func (s *Store) Settings() Settings {
 func (s *Store) SaveSettings(cfg Settings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.settings = cfg
+	return s.persistSettings()
+}
+
+// UpdateSettings 在写锁内原子地修改配置，供后台任务写入同步状态
+func (s *Store) UpdateSettings(fn func(*Settings)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.settings
+	fn(&cfg)
 	s.settings = cfg
 	return s.persistSettings()
 }

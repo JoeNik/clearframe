@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f7f5f0">
+<meta name="theme-color" content="#0a0f0b">
 <title>音色工坊 · 声音克隆</title>
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/assets/app.css">
@@ -12,204 +12,328 @@
 <header id="header"></header>
 
 <div class="tts-shell">
-  <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
 
-    <div>
-      <div class="eyebrow" style="margin-bottom:12px">Voice Studio</div>
-      <h1 style="font-size:clamp(26px,3.4vw,36px);letter-spacing:-.03em">音色工坊</h1>
-      <p style="color:var(--text-2);font-size:15px;margin-top:10px;max-width:640px;line-height:1.7">
-        选一个喜欢的音色，输入文字就能生成语音；想用自己的声音说话，在第三步录一段 10 秒以上的人声即可克隆。样本与生成结果都保存在你自己的空间里。
-      </p>
+  <div class="studio-head">
+    <div style="min-width:0">
+      <div class="eyebrow" style="margin-bottom:10px">Voice Studio</div>
+      <h1>音色工坊</h1>
+      <p class="studio-sub">选一个音色，写下文本即可生成；想用自己的声音，点「克隆我的声音」。支持 MiMo 与 FishAudio 随时切换。</p>
     </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-ghost studio-clone-btn hidden" id="btnOpenDesign" type="button">✦ 描述生成音色</button>
+      <button class="btn btn-primary studio-clone-btn" id="btnOpenClone" type="button">＋ 克隆我的声音</button>
+    </div>
+  </div>
 
-    <!-- 选音色 -->
-    <section class="panel">
-      <div class="panel-head">
-        <span style="color:var(--accent)">●</span>
-        <h3>第一步 · 选一个音色</h3>
-        <span class="sp"></span>
-        <span class="hint">▶ 试听 · 点卡片选用（均为原创音色，非真人克隆）</span>
-      </div>
-      <div class="panel-body">
-        <div id="refGroups">
-          <div class="ref-grid" id="refGrid"><span class="spinner"></span></div>
+  <div class="studio">
+
+    <!-- 音色目录 -->
+    <aside class="studio-rail panel" aria-label="音色目录">
+      <div class="rail-top">
+        <div class="rail-line">
+          <div class="tabs" id="providerTabs"></div>
+          <span class="provider-label hidden" id="providerLabel"></span>
+          <span class="sp"></span>
+          <span class="rail-count" id="railCount"></span>
         </div>
-
-        <details class="acc-pass" id="customVoice" style="margin-top:14px">
-          <summary>自定义音色描述（进阶）</summary>
-          <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-            <input class="input" id="designHint" placeholder="例如：年轻女性，声音清亮亲切，语速偏快" style="flex:1;min-width:240px">
-            <button class="btn btn-ghost" id="btnUseCustom" type="button" style="flex:none;height:38px;padding:0 14px">用这段描述生成</button>
-          </div>
-        </details>
+        <div class="rail-model hidden" id="fishModelRow">
+          <label for="fishModel">模型</label>
+          <select class="input" id="fishModel"></select>
+        </div>
+        <div class="rail-search">
+          <span class="rail-search-ico" aria-hidden="true">⌕</span>
+          <input class="input" id="voiceSearch" type="search" placeholder="搜索音色名称" aria-label="搜索音色">
+        </div>
       </div>
-    </section>
 
-    <!-- 生成 -->
-    <section class="panel">
-      <div class="panel-head">
-        <span style="color:var(--accent)">●</span>
-        <h3>第二步 · 输入文本，生成语音</h3>
+      <div class="rail-body" id="refGroups">
+        <div id="refGrid" class="ref-grid"><span class="spinner"></span></div>
+      </div>
+
+      <details class="acc-pass rail-design" id="customVoice">
+        <summary>用一句话描述想要的音色</summary>
+        <div class="rail-design-body">
+          <input class="input" id="designHint" placeholder="例如：年轻女性，声音清亮亲切，语速偏快">
+          <button class="btn btn-ghost btn-sm" id="btnUseCustom" type="button">按描述选用</button>
+        </div>
+      </details>
+
+      <div class="rail-foot">
+        <span class="rail-foot-hint">试听不会消耗生成记录</span>
+        <button class="btn btn-quiet btn-xs" id="btnOpenLibrary" type="button">管理我的音色</button>
+      </div>
+    </aside>
+
+    <!-- 合成台 -->
+    <section class="studio-main panel" aria-label="语音合成">
+      <div class="studio-main-head">
+        <div class="now-voice">
+          <span class="now-flag">当前音色</span>
+          <b id="nowVoiceName">尚未选择</b>
+          <span class="now-meta" id="nowVoiceMeta"></span>
+        </div>
         <span class="sp"></span>
-        <span class="hint" id="keyHint"></span>
+        <button class="btn btn-quiet btn-xs" id="btnChangeVoice" type="button">换一个</button>
       </div>
-      <div class="panel-body">
-        <div class="field">
+
+      <div class="composer">
+        <div class="field hidden" id="styleField">
           <label>语气风格</label>
           <div class="style-chips" id="styleChips"></div>
         </div>
 
-        <div class="field">
-          <label>合成文本 <span class="req">*</span>
-            <span style="margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--text-3)" id="charCount">0 / 2000</span>
-          </label>
-          <textarea class="textarea" id="ttsText" style="min-height:120px"
-            placeholder="输入要朗读的文本。支持 (温柔) 这类风格标签，也支持 [笑] 这类音频标签。&#10;勾选下方「按行批量」后，每一行会单独生成一个音频。"></textarea>
-          <div style="display:flex;gap:16px;align-items:center;margin-top:2px;flex-wrap:wrap">
-            <label class="switchline"><input type="checkbox" id="batchMode"> 按行批量生成</label>
-            <span class="field-hint" id="batchHint"></span>
+        <div class="field composer-text">
+          <div class="composer-text-head">
+            <label for="ttsText">合成文本 <span class="req">*</span></label>
+            <button class="btn btn-quiet btn-xs" id="btnAsr" type="button">从音视频提取文案</button>
+            <span class="asr-status" id="asrStatus" aria-live="polite"></span>
+            <span class="sp"></span>
+            <span class="char-count" id="charCount">0 / 2000</span>
+          </div>
+          <textarea class="textarea" id="ttsText" spellcheck="false"
+            placeholder="输入或粘贴要朗读的文本。支持 (温柔) 这类风格标签和 [笑] 这类音频标签；勾选「按行批量」后，每一行会单独生成一条音频。"></textarea>
+          <input type="file" id="asrFile" hidden
+            accept="audio/*,video/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.webm,.mkv,.avi,.flv,.m4v">
+          <div class="composer-opts">
+            <label class="switchline"><input type="checkbox" id="batchMode"> 按行批量</label>
+            <span class="field-hint" id="batchHint">长文本会按标点分段合成后拼接</span>
+            <span class="sp"></span>
+            <span class="field-hint" id="limitHint"></span>
           </div>
         </div>
 
-        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-          <button class="btn btn-primary" id="btnSynth">生成语音</button>
-          <span id="synthStatus" style="font-size:12.5px;color:var(--text-3)"></span>
-        </div>
-
-        <div id="synthResult" class="hidden" style="margin-top:16px">
-          <div class="selbar" style="margin-bottom:10px">
-            <span id="synthMeta" style="flex:1"></span>
-            <a class="btn btn-ghost btn-xs" id="btnDlOne" href="#" download>下载</a>
-          </div>
-          <audio id="synthPlayer" controls style="width:100%;height:38px"></audio>
-        </div>
-      </div>
-    </section>
-
-    <!-- 克隆（可选） -->
-    <section class="panel">
-      <div class="panel-head">
-        <span style="color:var(--accent)">●</span>
-        <h3>第三步 · 克隆自己的声音（可选）</h3>
-        <span class="sp"></span>
-        <span class="hint" id="limitHint"></span>
-      </div>
-      <div class="panel-body">
-        <div class="tabs" id="srcTabs" style="margin-bottom:16px">
-          <button data-src="upload" class="on">上传音频</button>
-          <button data-src="record">在线录音</button>
-        </div>
-
-        <div id="paneUpload">
-          <div class="dropzone" id="dropzone">
-            <div id="dzIcon"></div>
-            <b>拖入音频文件，或点击选择</b>
-            <span id="dzHint">支持 WAV / MP3，单个不超过 2 MB</span>
-            <input type="file" id="fileInput" accept=".wav,.mp3,audio/wav,audio/mpeg" hidden>
-          </div>
-          <div id="fileInfo" class="hidden" style="margin-top:14px">
-            <div class="selbar" style="margin-bottom:0">
-              <span id="fileName" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
-              <span id="fileSize" class="mono" style="color:var(--text-3)"></span>
-              <button class="iconbtn danger" id="fileClear" title="移除">✕</button>
-            </div>
-            <audio id="filePlayer" controls style="width:100%;height:34px;margin-top:10px"></audio>
-          </div>
-        </div>
-
-        <div id="paneRecord" class="hidden">
-          <div class="recorder">
-            <button class="rec-btn" id="recBtn" title="开始/停止录音"></button>
-            <div class="rec-time" id="recTime">00:00</div>
-            <div class="meter"><i id="meterBar"></i></div>
-            <div style="font-size:12.5px;color:var(--text-3);text-align:center;line-height:1.7">
-              点击圆形按钮开始录音，正常音量、距麦 20–30cm。<br>录制完成后会自动转成 44.1kHz 单声道 WAV。
-            </div>
-          </div>
-          <div id="recPreview" class="hidden" style="margin-top:6px">
-            <audio id="recPlayer" controls style="width:100%;height:34px"></audio>
-          </div>
-        </div>
-
-        <div style="display:flex;gap:10px;align-items:flex-end;margin-top:16px;flex-wrap:wrap">
-          <div class="field" style="flex:1;min-width:220px;margin:0">
-            <label>音色名称</label>
-            <input class="input" id="voiceName" placeholder="例如：我的声音 / 主播小美" maxlength="40">
-          </div>
-          <button class="btn btn-primary" id="btnSaveVoice" disabled>保存到音色库</button>
-        </div>
-        <div id="saveStatus" style="font-size:12.5px;color:var(--text-3);margin-top:10px"></div>
-      </div>
-    </section>
-
-    <!-- 音色库管理 -->
-    <section class="panel">
-      <div class="panel-head">
-        <h3>我的音色</h3>
-        <span class="tag" id="voiceCount">0</span>
-        <span class="sp"></span>
-        <button class="btn btn-quiet btn-sm" id="btnRefreshVoices">刷新</button>
-      </div>
-      <div class="panel-body">
-        <div class="selbar" id="voiceBar">
-          <label class="switchline"><input type="checkbox" id="voiceSelAll"> 全选</label>
-          <span id="voiceSelCount">未选择</span>
+        <div class="composer-actions">
+          <button class="btn btn-primary btn-lg" id="btnSynth" type="button">生成语音</button>
+          <span id="synthStatus" class="composer-status" aria-live="polite"></span>
           <span class="sp"></span>
-          <button class="btn btn-ghost btn-xs" id="btnDlVoices" disabled>下载选中</button>
-          <button class="btn btn-danger btn-xs" id="btnDelVoices" disabled>删除选中</button>
-          <button class="btn btn-danger btn-xs" id="btnClearVoices">一键清空</button>
+          <span id="keyHint" class="composer-key"></span>
         </div>
-        <div class="voice-grid" id="voiceGrid"></div>
-      </div>
-    </section>
 
-    <!-- 记录 -->
-    <section class="panel">
-      <div class="panel-head">
-        <h3>合成记录</h3>
-        <span class="tag" id="renderCount">0</span>
-        <span class="sp"></span>
-        <button class="btn btn-quiet btn-sm" id="btnRefreshRenders">刷新</button>
-      </div>
-      <div class="panel-body">
-        <div class="selbar">
-          <label class="switchline"><input type="checkbox" id="renderSelAll"> 全选</label>
-          <span id="renderSelCount">未选择</span>
-          <span class="sp"></span>
-          <button class="btn btn-ghost btn-xs" id="btnDlRenders" disabled>批量下载</button>
-          <button class="btn btn-danger btn-xs" id="btnDelRenders" disabled>一键清空</button>
+        <div id="synthResult" class="result-card hidden">
+          <div class="result-head">
+            <span class="result-flag">生成结果</span>
+            <span id="synthMeta" class="result-meta"></span>
+            <span class="sp"></span>
+            <a class="btn btn-ghost btn-xs" id="btnDlOne" href="#" download>下载 WAV</a>
+          </div>
+          <audio id="synthPlayer" controls preload="none"></audio>
         </div>
-        <div class="render-list" id="renderList"></div>
       </div>
     </section>
   </div>
 
-  <!-- 侧栏 -->
-  <aside style="display:flex;flex-direction:column;gap:14px">
-    <div class="aside-card">
-      <h5>怎么用</h5>
-      <ol style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-2);line-height:1.9">
-        <li>在第一步选一个音色，点 ▶ 试听</li>
-        <li>第二步输入文本，生成语音</li>
-        <li>想用自己的声音？第三步录一段克隆</li>
-        <li>试听满意后勾选批量下载</li>
-      </ol>
+  <!-- 资料库：音色管理 + 合成记录，默认收起，避免把创作流程撑长 -->
+  <details class="panel library" id="libraryPanel">
+    <summary class="library-summary">
+      <span class="library-title">资料库</span>
+      <span class="library-sub">我的音色与合成记录</span>
+      <span class="sp"></span>
+      <span class="tag" id="voiceCountSummary">0 个音色</span>
+      <span class="tag" id="renderCountSummary">0 条记录</span>
+      <span class="library-caret" aria-hidden="true">▸</span>
+    </summary>
+    <div class="library-body">
+      <div class="library-bar">
+        <div class="tabs library-tabs" id="libraryTabs">
+          <button type="button" data-lib="voices" class="on">我的音色 <span id="voiceCount">0</span></button>
+          <button type="button" data-lib="renders">合成记录 <span id="renderCount">0</span></button>
+        </div>
+        <span class="sp"></span>
+        <button class="btn btn-quiet btn-sm" id="btnRefreshVoices" type="button">刷新</button>
+        <button class="btn btn-quiet btn-sm hidden" id="btnRefreshRenders" type="button">刷新</button>
+      </div>
+
+      <div id="libPaneVoices">
+        <div class="selbar" id="voiceBar">
+          <label class="switchline"><input type="checkbox" id="voiceSelAll"> 全选</label>
+          <span id="voiceSelCount">未选择</span>
+          <span class="sp"></span>
+          <button class="btn btn-ghost btn-xs" id="btnDlVoices" type="button" disabled>下载选中</button>
+          <button class="btn btn-danger btn-xs" id="btnDelVoices" type="button" disabled>删除选中</button>
+          <button class="btn btn-danger btn-xs" id="btnClearVoices" type="button">一键清空</button>
+        </div>
+        <div class="voice-grid library-scroll" id="voiceGrid"></div>
+      </div>
+
+      <div id="libPaneRenders" class="hidden">
+        <div class="selbar">
+          <label class="switchline"><input type="checkbox" id="renderSelAll"> 全选</label>
+          <span id="renderSelCount">未选择</span>
+          <span class="sp"></span>
+          <button class="btn btn-ghost btn-xs" id="btnDlRenders" type="button" disabled>批量下载</button>
+          <button class="btn btn-danger btn-xs" id="btnDelRenders" type="button" disabled>删除选中</button>
+          <button class="btn btn-danger btn-xs" id="btnClearRenders" type="button">一键清空</button>
+        </div>
+        <div class="render-list library-scroll" id="renderList"></div>
+      </div>
     </div>
-    <div class="aside-card">
-      <h5>当前配置</h5>
-      <div class="kv"><span>样本上限</span><b id="cfgMax">2 MB</b></div>
-      <div class="kv"><span>文本上限</span><b id="cfgChars">2000 字</b></div>
-      <div class="kv"><span>服务密钥</span><b id="cfgKey">—</b></div>
-      <div class="kv"><span>使用模式</span><b id="cfgGuest">—</b></div>
+  </details>
+
+  <div class="ad-slot" data-ad="sidebar" style="margin-top:18px;padding:0"></div>
+</div>
+
+<!-- 文字设计音色：FishAudio voice-design；候选短时缓存，选中后作为普通克隆音色保存 -->
+<div id="designDialog" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="designTitle">
+  <div class="modal design-modal">
+    <div class="modal-head design-head">
+      <div>
+        <h3 id="designTitle">用一句话，设计一个音色</h3>
+        <p class="design-sub">描述你想要的年龄、性别、音色和说话方式。FishAudio 会生成几段候选声音，试听后保存成自己的音色。</p>
+      </div>
+      <span class="sp"></span>
+      <button class="iconbtn" id="btnDesignClose" type="button" title="关闭">✕</button>
     </div>
-    <div class="aside-card">
-      <h5>录音建议</h5>
-      <p style="font-size:12.5px;color:var(--text-2);line-height:1.75;margin:0">
-        安静环境、单人说话、不要有背景音乐。样本越干净，复刻的相似度越高。2 MB 的 WAV 约 23 秒，MP3 约 2 分钟。
-      </p>
+
+    <div class="modal-body">
+      <div id="designForm" class="design-form">
+        <div class="design-step">
+          <span class="design-step-no">01</span>
+          <div class="design-step-body">
+            <label for="designInstruction">描述声音 <span class="req">*</span></label>
+            <textarea class="textarea" id="designInstruction" rows="4"
+              placeholder="例如：二十五六岁的女声，清亮但不刺耳，语速偏快，像在朋友面前分享一件开心的小事"></textarea>
+            <div class="design-examples" id="designExamples">
+              <button type="button" data-design-example="低沉温和的男声，语速偏慢，尾音带一点沙哑和笑感，像深夜电台">深夜电台</button>
+              <button type="button" data-design-example="年轻女声，清脆明亮，语速轻快，情绪饱满，适合短视频口播">短视频口播</button>
+              <button type="button" data-design-example="成熟女声，声音温润克制，语速平稳，纪录片旁白质感">纪录片旁白</button>
+              <button type="button" data-design-example="十岁左右的小男孩，声音奶声奶气，语速偏快，有点兴奋">奶气童声</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="design-step">
+          <span class="design-step-no">02</span>
+          <div class="design-step-body">
+            <label for="designReference">试听文本 <span class="design-optional">可选</span></label>
+            <textarea class="textarea" id="designReference" rows="2"
+              placeholder="留空会使用默认试听文本。建议 8–12 秒的人声，更容易听出音色和语速。"></textarea>
+            <div class="field-hint">这段文字只用于生成试听样本，不会成为音色本身的固定台词。</div>
+          </div>
+        </div>
+
+        <div class="design-options">
+          <div class="field">
+            <label for="designLanguage">语言</label>
+            <select class="input" id="designLanguage">
+              <option value="zh" selected>中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="designCount">候选数量</label>
+            <select class="input" id="designCount">
+              <option value="1">1 个</option>
+              <option value="2" selected>2 个</option>
+              <option value="3">3 个</option>
+              <option value="4">4 个</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="designSpeed">语速</label>
+            <select class="input" id="designSpeed">
+              <option value="0.9">稍慢</option>
+              <option value="1" selected>自然</option>
+              <option value="1.1">稍快</option>
+            </select>
+          </div>
+          <details class="design-advanced">
+            <summary>高级选项</summary>
+            <div class="field">
+              <label for="designSeed">随机种子</label>
+              <input class="input" id="designSeed" type="number" placeholder="留空随机；固定后可复现">
+            </div>
+          </details>
+        </div>
+
+        <div class="design-actions">
+          <button class="btn btn-primary" id="btnDesignGenerate" type="button">生成候选声音</button>
+          <span class="design-status" id="designStatus" aria-live="polite"></span>
+          <span class="sp"></span>
+          <span class="field-hint">生成需要几十秒，试听不会写入合成记录</span>
+        </div>
+      </div>
+
+      <div id="designResults" class="design-results hidden">
+        <div class="design-results-head">
+          <div>
+            <h4>试听并选择一个声音</h4>
+            <p>每个候选都是同一段试听文本，但音色细节会不同。选中后保存，它就会出现在「我的克隆音色」里。</p>
+          </div>
+          <span class="sp"></span>
+          <button class="btn btn-quiet btn-sm" id="btnDesignRegen" type="button">重新生成</button>
+        </div>
+        <div class="design-candidates" id="designCandidates"></div>
+        <div class="design-savebar">
+          <div class="field design-name-field">
+            <label for="designName">保存名称</label>
+            <input class="input" id="designName" maxlength="40" placeholder="例如：深夜电台男声">
+          </div>
+          <button class="btn btn-primary" id="btnDesignSave" type="button" disabled>保存为我的音色</button>
+          <span class="design-status" id="designSaveStatus" aria-live="polite"></span>
+        </div>
+      </div>
     </div>
-    <div class="ad-slot" data-ad="sidebar" style="padding:0"></div>
-  </aside>
+  </div>
+</div>
+
+<!-- 克隆自己的声音：独立弹层，不打断「选音色 → 写文本 → 生成」主流程 -->
+<div id="cloneDialog" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="cloneTitle">
+  <div class="modal clone-modal">
+    <div class="modal-head">
+      <h3 id="cloneTitle">克隆我的声音</h3>
+      <span class="sp"></span>
+      <button class="iconbtn" id="btnCloneClose" type="button" title="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="clone-lead">上传或录一段 10–30 秒的清晰人声。系统会统一转成 24kHz 单声道、去掉首尾静音；样本越干净，复刻越像。</p>
+
+      <div class="tabs" id="srcTabs" style="margin-bottom:16px">
+        <button type="button" data-src="upload" class="on">上传音频 / 视频</button>
+        <button type="button" data-src="record">在线录音</button>
+      </div>
+
+      <div id="paneUpload">
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="选择音频或视频文件">
+          <div id="dzIcon"></div>
+          <b>拖入文件，或点击选择</b>
+          <span id="dzHint">支持 WAV / MP3 / M4A 与 MP4 / MOV / WEBM 等视频，自动提取人声</span>
+          <input type="file" id="fileInput"
+            accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.m4v,.webm,.mkv,.avi,.flv" hidden>
+        </div>
+        <div id="fileInfo" class="hidden" style="margin-top:14px">
+          <div class="selbar" style="margin-bottom:0">
+            <span id="fileName" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+            <span id="fileSize" class="mono" style="color:var(--text-3)"></span>
+            <button class="iconbtn danger" id="fileClear" type="button" title="移除">✕</button>
+          </div>
+          <audio id="filePlayer" controls style="width:100%;height:34px;margin-top:10px"></audio>
+        </div>
+      </div>
+
+      <div id="paneRecord" class="hidden">
+        <div class="recorder">
+          <button class="rec-btn" id="recBtn" type="button" title="开始/停止录音"></button>
+          <div class="rec-time" id="recTime">00:00</div>
+          <div class="meter"><i id="meterBar"></i></div>
+          <div class="clone-tip">点击圆形按钮开始录音，正常音量、距麦 20–30cm；再次点击结束。</div>
+        </div>
+        <div id="recPreview" class="hidden" style="margin-top:6px">
+          <audio id="recPlayer" controls style="width:100%;height:34px"></audio>
+        </div>
+      </div>
+
+      <div id="saveStatus" class="clone-status" aria-live="polite"></div>
+      <div class="field" style="margin:14px 0 0">
+        <label for="voiceName">音色名称</label>
+        <input class="input" id="voiceName" placeholder="例如：我的声音 / 主播小美" maxlength="40">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" id="btnCloneCancel" type="button">取消</button>
+      <button class="btn btn-primary" id="btnSaveVoice" type="button" disabled>保存到音色库</button>
+    </div>
+  </div>
 </div>
 
 <footer id="footer"></footer>

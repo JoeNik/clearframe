@@ -48,6 +48,10 @@ type Interface struct {
 	Popularity        int       `json:"popularity"`
 	Tags              []string  `json:"tags"`
 	Sort              int       `json:"sort"`
+	FirstSeenAt       time.Time `json:"firstSeenAt"`
+	Adapted           bool      `json:"adapted"`     // 管理员确认已完成本站适配
+	AutoOffline       bool      `json:"autoOffline"` // 因上游转收费而自动下线
+	IsNew             bool      `json:"isNew"`       // 首次发现未满 14 天
 	CreatedAt         time.Time `json:"createdAt"`
 	UpdatedAt         time.Time `json:"updatedAt"`
 }
@@ -98,16 +102,18 @@ type User struct {
 
 // Voice 克隆音色
 type Voice struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	Owner      string    `json:"owner"`
-	Mime       string    `json:"mime"`
-	Size       int64     `json:"size"`
-	DurationMs int       `json:"durationMs"`
-	Source     string    `json:"source"` // upload | record
-	Note       string    `json:"note"`
-	CreatedAt  time.Time `json:"createdAt"`
-	HasAudio   bool      `json:"hasAudio"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Owner       string    `json:"-"` // 归属账号只在服务端使用，不返回给任何前端
+	Mime        string    `json:"mime"`
+	Size        int64     `json:"size"`
+	DurationMs  int       `json:"durationMs"`
+	Source      string    `json:"source"` // upload | record | design
+	Note        string    `json:"note"`
+	FishModelID string    `json:"fishModelId,omitempty"` // FishAudio 持久克隆模型 ID（首次用 Fish 合成时创建）
+	Published   bool      `json:"published"`             // 管理员发布后全站可用
+	CreatedAt   time.Time `json:"createdAt"`
+	HasAudio    bool      `json:"hasAudio"`
 }
 
 // Render 合成记录
@@ -116,6 +122,7 @@ type Render struct {
 	Owner      string    `json:"owner"`
 	VoiceID    int64     `json:"voiceId"`
 	VoiceName  string    `json:"voiceName"`
+	Model      string    `json:"model"`
 	Text       string    `json:"text"`
 	Style      string    `json:"style"`
 	Format     string    `json:"format"`
@@ -145,38 +152,57 @@ type LogEntry struct {
 	UA     string    `json:"ua"`
 }
 
-// TTSConfig 音色克隆相关配置
+// FishVoicePreset FishAudio 预置音色（公共音色库里的模型）
+type FishVoicePreset struct {
+	Name  string `json:"name"`
+	RefID string `json:"refId"` // FishAudio 模型 ID，空表示 FishAudio 默认音色
+}
+
+// FishTTSConfig FishAudio 供应商配置
+type FishTTSConfig struct {
+	Enabled      bool              `json:"enabled"`
+	BaseURL      string            `json:"baseUrl"`
+	APIKey       string            `json:"apiKey"`
+	Models       []string          `json:"models"`       // 后台配置、前端可选的 TTS 模型
+	DefaultModel string            `json:"defaultModel"` // 默认模型
+	Presets      []FishVoicePreset `json:"presets"`      // 后台配置的预置音色
+}
+
+// TTSConfig 音色工坊配置（MiMo 与 FishAudio 双供应商）
 type TTSConfig struct {
-	Enabled       bool   `json:"enabled"`
-	Provider      string `json:"provider"`
-	BaseURL       string `json:"baseUrl"`
-	APIKey        string `json:"apiKey"`
-	Model         string `json:"model"`
-	DesignModel   string `json:"designModel"`
-	PresetModel   string `json:"presetModel"`
-	DefaultVoice  string `json:"defaultVoice"`
-	MaxUploadMB   int    `json:"maxUploadMb"`
-	MaxChars      int    `json:"maxChars"`
-	TimeoutSec    int    `json:"timeoutSec"`
-	GuestAllowed  bool   `json:"guestAllowed"`
-	KeepRenderDay int    `json:"keepRenderDays"`
+	Enabled       bool          `json:"enabled"`
+	Provider      string        `json:"provider"` // 默认供应商：mimo | fish
+	MimoEnabled   bool          `json:"mimoEnabled"`
+	BaseURL       string        `json:"baseUrl"`
+	APIKey        string        `json:"apiKey"`
+	Model         string        `json:"model"`
+	DesignModel   string        `json:"designModel"`
+	PresetModel   string        `json:"presetModel"`
+	DefaultVoice  string        `json:"defaultVoice"`
+	MaxUploadMB   int           `json:"maxUploadMb"`
+	MaxVideoMB    int           `json:"maxVideoMb"`
+	MaxChars      int           `json:"maxChars"`
+	TimeoutSec    int           `json:"timeoutSec"`
+	GuestAllowed  bool          `json:"guestAllowed"`
+	KeepRenderDay int           `json:"keepRenderDays"`
+	Fish          FishTTSConfig `json:"fish"`
 }
 
 // Settings 全站配置
 type Settings struct {
-	SiteName        string    `json:"siteName"`
-	SiteTagline     string    `json:"siteTagline"`
-	SiteDesc        string    `json:"siteDesc"`
-	LogoText        string    `json:"logoText"`
-	ICP             string    `json:"icp"`
-	FooterText      string    `json:"footerText"`
-	Announcement    string    `json:"announcement"`
-	ShowAnnounce    bool      `json:"showAnnouncement"`
-	UpstreamBase    string    `json:"upstreamBase"`
-	UpstreamPrefix  string    `json:"upstreamPrefix"`
-	UpstreamKey     string    `json:"upstreamKey"`
-	UpstreamAuthHdr string    `json:"upstreamAuthHeader"`
-	UpstreamAuthPfx string    `json:"upstreamAuthPrefix"`
+	SiteName        string `json:"siteName"`
+	SiteTagline     string `json:"siteTagline"`
+	SiteDesc        string `json:"siteDesc"`
+	LogoText        string `json:"logoText"`
+	ICP             string `json:"icp"`
+	FooterText      string `json:"footerText"`
+	Announcement    string `json:"announcement"`
+	ShowAnnounce    bool   `json:"showAnnouncement"`
+	UpstreamBase    string `json:"upstreamBase"`
+	UpstreamPrefix  string `json:"upstreamPrefix"`
+	UpstreamKey     string `json:"upstreamKey"`
+	UpstreamAuthHdr string `json:"upstreamAuthHeader"`
+	UpstreamAuthPfx string `json:"upstreamAuthPrefix"`
 	// 抖音数据服务（旁挂 Douyin_TikTok_Download_API）：
 	// 「抖音作者作品分析」不走上游转发，由本站直连这个旁挂服务翻页聚合
 	DouyinSidecar    string `json:"douyinSidecar"`
@@ -184,74 +210,97 @@ type Settings struct {
 	// 登录会话有效期（小时）：作用于 Cookie MaxAge 与会话过期时间，改后对新登录生效
 	SessionTTLHours int `json:"sessionTtlHours"`
 	// 邮件服务（SMTP）：找回密码与邮箱绑定的验证码发信通道
-	SMTPHost string `json:"smtpHost"`
-	SMTPPort int    `json:"smtpPort"`
-	SMTPUser string `json:"smtpUser"`
-	SMTPPass string `json:"smtpPass"`
-	SMTPFrom string `json:"smtpFrom"`
-	SMTPTLS  string `json:"smtpTls"` // ssl(465) | starttls(587) | none
-	GatewayEnabled  bool      `json:"gatewayEnabled"`
-	PublicBase      string    `json:"publicBase"`
-	DefaultQuota    int       `json:"defaultQuota"`
-	GuestDailyQuota int       `json:"guestDailyQuota"`
-	PlaygroundKey   string    `json:"playgroundKey"`
-	AllowGuest      bool      `json:"allowGuest"`
-	AllowPlayground bool      `json:"allowPlayground"`
-	RequireLoginAll bool      `json:"requireLoginAll"`
-	RegisterOpen    bool      `json:"registerOpen"`
-	Maintenance     bool      `json:"maintenance"`
-	MaintenanceMsg  string    `json:"maintenanceMsg"`
-	ShowStats       bool      `json:"showStats"`
-	RateLimitPerMin int       `json:"rateLimitPerMin"`
-	RateLimitBurst  int       `json:"rateLimitBurst"`
-	MaxBodyMB       int       `json:"maxBodyMb"`
-	BanMinutes      int       `json:"banMinutes"`
-	AdminIPAllow    []string  `json:"adminIpAllow"`
-	TTS             TTSConfig `json:"tts"`
+	SMTPHost        string   `json:"smtpHost"`
+	SMTPPort        int      `json:"smtpPort"`
+	SMTPUser        string   `json:"smtpUser"`
+	SMTPPass        string   `json:"smtpPass"`
+	SMTPFrom        string   `json:"smtpFrom"`
+	SMTPTLS         string   `json:"smtpTls"` // ssl(465) | starttls(587) | none
+	GatewayEnabled  bool     `json:"gatewayEnabled"`
+	PublicBase      string   `json:"publicBase"`
+	DefaultQuota    int      `json:"defaultQuota"`
+	GuestDailyQuota int      `json:"guestDailyQuota"`
+	PlaygroundKey   string   `json:"playgroundKey"`
+	AllowGuest      bool     `json:"allowGuest"`
+	AllowPlayground bool     `json:"allowPlayground"`
+	RequireLoginAll bool     `json:"requireLoginAll"`
+	RegisterOpen    bool     `json:"registerOpen"`
+	Maintenance     bool     `json:"maintenance"`
+	MaintenanceMsg  string   `json:"maintenanceMsg"`
+	ShowStats       bool     `json:"showStats"`
+	RateLimitPerMin int      `json:"rateLimitPerMin"`
+	RateLimitBurst  int      `json:"rateLimitBurst"`
+	MaxBodyMB       int      `json:"maxBodyMb"`
+	BanMinutes      int      `json:"banMinutes"`
+	AdminIPAllow    []string `json:"adminIpAllow"`
+	// 前台功能开关
+	CapabilitiesEnabled bool `json:"capabilitiesEnabled"`
+	AuthorsEnabled      bool `json:"authorsEnabled"`
+	// 上游接口定时同步（管理员可关闭；默认每 6 小时）
+	UpstreamSyncEnabled     bool      `json:"upstreamSyncEnabled"`
+	UpstreamSyncIntervalMin int       `json:"upstreamSyncIntervalMin"`
+	UpstreamLastSyncAt      int64     `json:"upstreamLastSyncAt"` // Unix 秒，最近一次尝试
+	UpstreamLastSyncCount   int       `json:"upstreamLastSyncCount"`
+	UpstreamLastSyncError   string    `json:"upstreamLastSyncError"`
+	UpstreamLastSyncMessage string    `json:"upstreamLastSyncMessage"`
+	TTS                     TTSConfig `json:"tts"`
 }
 
 // DefaultSettings 返回出厂配置
 func DefaultSettings() Settings {
 	return Settings{
-		SiteName:        "清影 ClearFrame",
-		SiteTagline:     "粘贴链接，原画直出",
-		SiteDesc:        "粘贴分享链接，自动识别平台并解析出无水印原画视频、图集与实况照片，支持抖音、快手、B站、视频号等 30+ 站点。",
-		LogoText:        "清",
-		FooterText:      "© 2026 清影 ClearFrame · 仅供个人学习与研究使用",
-		Announcement:    "已接入短视频解析聚合通道，覆盖 30+ 平台；部分能力来自第三方平台，仅供学习研究，请勿用于商业用途。",
-		ShowAnnounce:    true,
-		UpstreamBase:    "", // 部署后在后台「全局设置 → 上游接入」填写，不内置具体上游地址
-		UpstreamPrefix:  "/api",
-		UpstreamAuthHdr: "x-api-key",
-		UpstreamAuthPfx: "",
-		GatewayEnabled:  true,
-		DefaultQuota:    1000,
-		GuestDailyQuota: 20,
-		AllowGuest:      true,
-		AllowPlayground: true,
-		RegisterOpen:    true,
-		ShowStats:       true,
-		RateLimitPerMin: 120,
-		RateLimitBurst:  40,
-		MaxBodyMB:       4,
-		BanMinutes:      15,
-		SessionTTLHours: 720, // 登录会话默认 30 天
-		SMTPPort:        465,
-		SMTPTLS:         "ssl",
-		MaintenanceMsg:  "服务升级中，预计 10 分钟后恢复。",
+		SiteName:                "清影 ClearFrame",
+		SiteTagline:             "粘贴链接，原画直出",
+		SiteDesc:                "粘贴分享链接，自动识别平台并解析出无水印原画视频、图集与实况照片，支持抖音、快手、B站、视频号等 30+ 站点。",
+		LogoText:                "清",
+		FooterText:              "© 2026 清影 ClearFrame · 仅供个人学习与研究使用",
+		Announcement:            "已接入短视频解析聚合通道，覆盖 30+ 平台；部分能力来自第三方平台，仅供学习研究，请勿用于商业用途。",
+		ShowAnnounce:            true,
+		UpstreamBase:            "", // 部署后在后台「全局设置 → 上游接入」填写，不内置具体上游地址
+		UpstreamPrefix:          "/api",
+		UpstreamAuthHdr:         "x-api-key",
+		UpstreamAuthPfx:         "",
+		GatewayEnabled:          true,
+		DefaultQuota:            1000,
+		GuestDailyQuota:         20,
+		AllowGuest:              true,
+		AllowPlayground:         true,
+		RegisterOpen:            true,
+		ShowStats:               true,
+		RateLimitPerMin:         120,
+		RateLimitBurst:          40,
+		MaxBodyMB:               4,
+		BanMinutes:              15,
+		SessionTTLHours:         720, // 登录会话默认 30 天
+		CapabilitiesEnabled:     true,
+		AuthorsEnabled:          true,
+		UpstreamSyncEnabled:     true,
+		UpstreamSyncIntervalMin: 360,
+		SMTPPort:                465,
+		SMTPTLS:                 "ssl",
+		MaintenanceMsg:          "服务升级中，预计 10 分钟后恢复。",
 		TTS: TTSConfig{
 			Enabled:       true,
 			Provider:      "mimo",
+			MimoEnabled:   true,
 			BaseURL:       "https://api.xiaomimimo.com/v1",
 			Model:         "mimo-v2.5-tts-voiceclone",
 			DesignModel:   "mimo-v2.5-tts-voicedesign",
 			PresetModel:   "mimo-v2.5-tts",
 			DefaultVoice:  "冰糖",
 			MaxUploadMB:   2,
+			MaxVideoMB:    50,
 			MaxChars:      2000,
 			TimeoutSec:    90,
 			GuestAllowed:  true,
 			KeepRenderDay: 30,
+			Fish: FishTTSConfig{
+				Enabled:      false,
+				BaseURL:      "https://api.fish.audio",
+				Models:       []string{"s3-pro", "s3-pro-free", "s2.1-pro", "s2-pro"},
+				DefaultModel: "s3-pro",
+				Presets:      []FishVoicePreset{},
+			},
 		},
 	}
 }

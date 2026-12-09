@@ -33,8 +33,8 @@ import (
 // 点赞/评论/分享/收藏；单作品的播放量与逐日趋势请走已有的 dytj 能力。
 
 const (
-	dyPageCount  = 20   // 每页条数（上游默认 20，稳定）
-	dyMaxPages   = 12   // 最多翻页数，防止失控
+	dyPageCount  = 20 // 每页条数（上游默认 20，稳定）
+	dyMaxPages   = 12 // 最多翻页数，防止失控
 	dyTimeBudget = 100 * time.Second
 	dyMobileUA   = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 )

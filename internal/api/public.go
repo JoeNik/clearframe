@@ -35,33 +35,45 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 
 	writeOK(w, map[string]any{
 		"site": map[string]any{
-			"name":          cfg.SiteName,
-			"tagline":       cfg.SiteTagline,
-			"desc":          cfg.SiteDesc,
-			"logoText":      cfg.LogoText,
-			"icp":           cfg.ICP,
-			"footerText":    cfg.FooterText,
-			"announcement":  cfg.Announcement,
-			"showAnnounce":  cfg.ShowAnnounce,
-			"allowGuest":    cfg.AllowGuest,
-			"registerOpen":  cfg.RegisterOpen,
-			"maintenance":   cfg.Maintenance,
-			"publicBase":    s.publicBase(r),
-			"gateway":       cfg.GatewayEnabled,
-			"requireLogin":  cfg.RequireLoginAll,
-			"showPlayground": cfg.AllowPlayground,
-			"showStats":     cfg.ShowStats,
+			"name":                cfg.SiteName,
+			"tagline":             cfg.SiteTagline,
+			"desc":                cfg.SiteDesc,
+			"logoText":            cfg.LogoText,
+			"icp":                 cfg.ICP,
+			"footerText":          cfg.FooterText,
+			"announcement":        cfg.Announcement,
+			"showAnnounce":        cfg.ShowAnnounce,
+			"allowGuest":          cfg.AllowGuest,
+			"registerOpen":        cfg.RegisterOpen,
+			"maintenance":         cfg.Maintenance,
+			"publicBase":          s.publicBase(r),
+			"gateway":             cfg.GatewayEnabled,
+			"requireLogin":        cfg.RequireLoginAll,
+			"showPlayground":      cfg.AllowPlayground,
+			"showStats":           cfg.ShowStats,
+			"capabilitiesEnabled": cfg.CapabilitiesEnabled,
+			"authorsEnabled":      cfg.AuthorsEnabled,
+			"ttsEnabled":          cfg.TTS.Enabled && (cfg.TTS.MimoEnabled || cfg.TTS.Fish.Enabled),
+		},
+		"features": map[string]any{
+			"capabilities": cfg.CapabilitiesEnabled,
+			"authors":      cfg.AuthorsEnabled,
+			"tts":          cfg.TTS.Enabled && (cfg.TTS.MimoEnabled || cfg.TTS.Fish.Enabled),
 		},
 		"stats":      stats,
 		"categories": cats,
 		"ads":        s.st.PublicAds(),
 		"me":         me,
-		"tts":        map[string]any{"enabled": cfg.TTS.Enabled},
+		"tts":        map[string]any{"enabled": cfg.TTS.Enabled && (cfg.TTS.MimoEnabled || cfg.TTS.Fish.Enabled)},
 	})
 }
 
 func (s *Server) handlePublicInterfaces(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Settings()
+	if !cfg.CapabilitiesEnabled {
+		writeErr(w, http.StatusNotFound, "disabled", "能力目录已被管理员关闭")
+		return
+	}
 	if !cfg.AllowGuest {
 		if _, ok := s.currentUser(r); !ok {
 			writeErr(w, http.StatusUnauthorized, "login_required", "请先登录后查看接口列表")
@@ -80,6 +92,10 @@ func (s *Server) handlePublicInterfaces(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handlePublicInterface(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Settings()
+	if !cfg.CapabilitiesEnabled {
+		writeErr(w, http.StatusNotFound, "disabled", "能力目录已被管理员关闭")
+		return
+	}
 	if !cfg.AllowGuest {
 		if _, ok := s.currentUser(r); !ok {
 			writeErr(w, http.StatusUnauthorized, "login_required", "请先登录后查看接口详情")
@@ -98,10 +114,10 @@ func (s *Server) handlePublicInterface(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeOK(w, map[string]any{
-		"interface":   it,
+		"interface":    it,
 		"upstreamBase": cfg.UpstreamBase,
-		"publicBase":  s.publicBase(r),
-		"allowPlay":   cfg.AllowPlayground,
+		"publicBase":   s.publicBase(r),
+		"allowPlay":    cfg.AllowPlayground,
 	})
 }
 

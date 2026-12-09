@@ -24,15 +24,15 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		renderBytes += x.Size
 	}
 	writeOK(w, map[string]any{
-		"stats":      stats,
-		"recentLogs": logs,
-		"logTotal":   total,
-		"voices":     len(voices),
-		"renders":    len(renders),
-		"voiceBytes": voiceBytes,
+		"stats":       stats,
+		"recentLogs":  logs,
+		"logTotal":    total,
+		"voices":      len(voices),
+		"renders":     len(renders),
+		"voiceBytes":  voiceBytes,
 		"renderBytes": renderBytes,
-		"users":      s.st.CountUsers(),
-		"serverTime": time.Now().Format("2006-01-02 15:04:05"),
+		"users":       s.st.CountUsers(),
+		"serverTime":  time.Now().Format("2006-01-02 15:04:05"),
 	})
 }
 
@@ -158,7 +158,9 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var cfg store.Settings
+	// 以当前配置为底再覆盖表单字段：后台页面只提交自己展示的字段，
+	// 若不合并会把定时同步状态、每日额度等未展示配置清空。
+	cfg := s.st.Settings()
 	if err := readJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请求格式有误: "+err.Error())
 		return
@@ -184,6 +186,12 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 	if cfg.SessionTTLHours > 24*365 {
 		cfg.SessionTTLHours = 24 * 365
 	}
+	if cfg.UpstreamSyncIntervalMin < 15 {
+		cfg.UpstreamSyncIntervalMin = 15
+	}
+	if cfg.UpstreamSyncIntervalMin > 7*24*60 {
+		cfg.UpstreamSyncIntervalMin = 7 * 24 * 60
+	}
 	if cfg.SMTPPort <= 0 {
 		cfg.SMTPPort = 465
 	}
@@ -196,11 +204,20 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 	if cfg.TTS.MaxUploadMB > 10 {
 		cfg.TTS.MaxUploadMB = 10
 	}
+	if cfg.TTS.MaxVideoMB <= 0 {
+		cfg.TTS.MaxVideoMB = 50
+	}
+	if cfg.TTS.MaxVideoMB > 500 {
+		cfg.TTS.MaxVideoMB = 500
+	}
 	if cfg.TTS.MaxChars <= 0 {
 		cfg.TTS.MaxChars = 2000
 	}
 	if cfg.TTS.TimeoutSec <= 0 {
 		cfg.TTS.TimeoutSec = 90
+	}
+	if cfg.TTS.Provider != "fish" {
+		cfg.TTS.Provider = "mimo"
 	}
 	if cfg.TTS.BaseURL == "" {
 		cfg.TTS.BaseURL = "https://api.xiaomimimo.com/v1"
@@ -208,6 +225,42 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 	if cfg.TTS.Model == "" {
 		cfg.TTS.Model = "mimo-v2.5-tts-voiceclone"
 	}
+	// FishAudio：清洗模型列表与预置音色
+	if cfg.TTS.Fish.BaseURL == "" {
+		cfg.TTS.Fish.BaseURL = "https://api.fish.audio"
+	}
+	models := make([]string, 0, len(cfg.TTS.Fish.Models))
+	seen := map[string]bool{}
+	for _, m := range cfg.TTS.Fish.Models {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		models = append(models, m)
+	}
+	if len(models) == 0 {
+		models = []string{"s3-pro", "s3-pro-free", "s2.1-pro", "s2-pro"}
+	}
+	cfg.TTS.Fish.Models = models
+	if cfg.TTS.Fish.DefaultModel == "" || !seen[cfg.TTS.Fish.DefaultModel] {
+		cfg.TTS.Fish.DefaultModel = models[0]
+	}
+	presets := make([]store.FishVoicePreset, 0, len(cfg.TTS.Fish.Presets))
+	for _, p := range cfg.TTS.Fish.Presets {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		if len([]rune(name)) > 40 {
+			name = string([]rune(name)[:40])
+		}
+		presets = append(presets, store.FishVoicePreset{Name: name, RefID: strings.TrimSpace(p.RefID)})
+		if len(presets) >= 100 {
+			break
+		}
+	}
+	cfg.TTS.Fish.Presets = presets
 	if err := s.st.SaveSettings(cfg); err != nil {
 		writeErr(w, http.StatusInternalServerError, "db", "保存失败")
 		return
@@ -415,6 +468,34 @@ func (s *Server) handleAdminVoices(w http.ResponseWriter, r *http.Request) {
 	renders, _ := s.st.ListRenders("", 500)
 	writeOK(w, map[string]any{"voices": voices, "renders": renders,
 		"total": len(voices), "voiceBytes": sumSize(voices)})
+}
+
+// handleAdminUpdateVoice 管理员发布/取消发布公共克隆音色。
+// 只有管理员路由会到达这里；发布前确认样本音频仍然存在。
+func (s *Server) handleAdminUpdateVoice(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	v, err := s.st.GetVoice(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "not_found", "音色不存在")
+		return
+	}
+	var body struct {
+		Published *bool `json:"published"`
+	}
+	if err := readJSON(r, &body); err != nil || body.Published == nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", "请提供 published 字段")
+		return
+	}
+	if *body.Published && !v.HasAudio {
+		writeErr(w, http.StatusBadRequest, "no_audio", "该音色没有可用样本，不能发布")
+		return
+	}
+	if err := s.st.SetVoicePublished(v.ID, *body.Published); err != nil {
+		writeErr(w, http.StatusInternalServerError, "db", "更新发布状态失败")
+		return
+	}
+	v.Published = *body.Published
+	writeOK(w, map[string]any{"voice": v})
 }
 
 func sumSize(vs []store.Voice) int64 {

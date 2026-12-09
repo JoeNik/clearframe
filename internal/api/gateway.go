@@ -221,9 +221,10 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		gwError(w, http.StatusServiceUnavailable, "no_upstream", "尚未配置上游地址，请联系管理员")
 		return
 	}
+	rawQuery := normalizeParseQuery(it, r.URL.RawQuery)
 	target := base + upPath
-	if r.URL.RawQuery != "" {
-		target += "?" + r.URL.RawQuery
+	if rawQuery != "" {
+		target += "?" + rawQuery
 	}
 	u, err := url.Parse(target)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -287,6 +288,39 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	}
 	upReq.Header.Set(hdr, val)
 
+	// 相同查询的短缓存：短时间反复解析同一作品会触发上游限频，
+	// 命中时直接回放，不再请求上游，既省配额也让重复点击秒回。
+	ckey := ""
+	if !stream && r.Method == http.MethodGet {
+		ckey = it.Slug + "|" + rawQuery
+		if e, ok := gwCacheGet(ckey); ok {
+			if key.ID > 0 {
+				s.st.TouchAPIKey(key.ID)
+			}
+			s.st.IncrCounter("calls_total", 1)
+			s.st.IncrCounter("calls:"+time.Now().Format("2006-01-02"), 1)
+			s.st.IncrCounter("gw:"+it.Slug, 1)
+			for _, h := range []string{"Content-Type", "Cache-Control", "X-Request-Id", "X-RateLimit-Remaining"} {
+				if v := e.header.Get(h); v != "" {
+					w.Header().Set(h, v)
+				}
+			}
+			if w.Header().Get("Content-Type") == "" {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			}
+			w.Header().Set("X-Cache", "HIT")
+			w.Header().Set("X-Gateway", it.Slug)
+			w.WriteHeader(e.status)
+			_, _ = w.Write(e.body)
+			s.st.RecordUsage(store.Usage{
+				KeyID: key.ID, UserID: key.UserID, Username: key.Username, Slug: it.Slug,
+				Path: path, Method: r.Method, Status: e.status,
+				Ms: time.Since(start).Milliseconds(), IP: s.clientIP(r), Stream: false,
+			})
+			return
+		}
+	}
+
 	client := s.gwClient(stream)
 	reqHeader := upReq.Header.Clone()
 	resp, err := client.Do(upReq)
@@ -325,27 +359,6 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	}
 	w.Header().Set("X-Gateway", it.Slug)
-
-	// 5.1 相同查询的短缓存：短时间反复解析同一作品会触发上游限频，
-	//     命中缓存直接回放，既省上游配额也让重复点击秒回
-	ckey := ""
-	if !stream && r.Method == http.MethodGet {
-		ckey = it.Slug + "|" + r.URL.RawQuery
-		if e, ok := gwCacheGet(ckey); ok {
-			if ct := e.header.Get("Content-Type"); ct != "" {
-				w.Header().Set("Content-Type", ct)
-			}
-			w.Header().Set("X-Cache", "HIT")
-			w.WriteHeader(e.status)
-			_, _ = w.Write(e.body)
-			s.st.RecordUsage(store.Usage{
-				KeyID: key.ID, UserID: key.UserID, Username: key.Username, Slug: it.Slug,
-				Path: path, Method: r.Method, Status: e.status,
-				Ms: time.Since(start).Milliseconds(), IP: s.clientIP(r), Stream: false,
-			})
-			return
-		}
-	}
 
 	if stream {
 		w.WriteHeader(resp.StatusCode)
@@ -499,6 +512,70 @@ func gwJSONCode(body []byte) int {
 	return n
 }
 
+// normalizeParseQuery 归一化解析类接口的分享链接。
+// 抖音搜索结果/精选页常是 /search|/jingxuan/...?modal_id=<作品id> 这种页面地址，
+// 上游解析器只认作品直链，原样转发会报「分享链接不符合规范」。
+func normalizeParseQuery(it store.Interface, raw string) string {
+	if it.Category != "parse" || raw == "" {
+		return raw
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return raw
+	}
+	changed := false
+	for i, v := range q["url"] {
+		if c := canonicalDouyinURL(v); c != "" && c != v {
+			q["url"][i] = c
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	return q.Encode()
+}
+
+// canonicalDouyinURL 把带 modal_id / aweme_id 的抖音页面地址转成作品直链。
+// 非抖音地址或没有作品 id 时返回空串，调用方保持原链接不变。
+func canonicalDouyinURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "douyin.com" && !strings.HasSuffix(host, ".douyin.com") &&
+		host != "iesdouyin.com" && !strings.HasSuffix(host, ".iesdouyin.com") {
+		return ""
+	}
+	p := strings.TrimRight(u.Path, "/")
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) == 2 && (parts[0] == "video" || parts[0] == "note") && allDigits(parts[1]) {
+		return raw
+	}
+	q := u.Query()
+	id := strings.TrimSpace(q.Get("modal_id"))
+	if id == "" {
+		id = strings.TrimSpace(q.Get("aweme_id"))
+	}
+	if !allDigits(id) {
+		return ""
+	}
+	return "https://www.douyin.com/video/" + id
+}
+
+func allDigits(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // looksRateLimited 识别上游的限频文案（中英文都算）
 func looksRateLimited(body []byte) bool {
 	s := strings.ToLower(string(body))
@@ -635,13 +712,20 @@ func (s *Server) handleUpstreamProbe(w http.ResponseWriter, r *http.Request) {
 
 // handleAdminSync 从上游接口市场同步接口清单
 func (s *Server) handleAdminSync(w http.ResponseWriter, r *http.Request) {
-	cfg := s.st.Settings()
-	n, warns, err := s.st.SyncFromMarket(cfg.UpstreamBase)
+	res, err := s.runUpstreamSync()
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "sync_failed", "同步失败："+err.Error())
 		return
 	}
-	writeOK(w, map[string]any{"synced": n, "warnings": warns})
+	cfg := s.st.Settings()
+	writeOK(w, map[string]any{
+		"synced":        res.Synced,
+		"newInterfaces": res.NewInterfaces,
+		"offlined":      res.Offlined,
+		"warnings":      res.Warnings,
+		"lastSyncAt":    cfg.UpstreamLastSyncAt,
+		"lastMessage":   cfg.UpstreamLastSyncMessage,
+	})
 }
 
 var errNoUpstream = errors.New("上游未配置")

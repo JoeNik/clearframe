@@ -66,6 +66,7 @@ type ReferenceVoice struct {
 	Lang     string `json:"lang"`
 	Voice    string `json:"voice,omitempty"` // preset：官方音色名
 	Hint     string `json:"hint,omitempty"`  // design：音色描述
+	RefID    string `json:"refId,omitempty"` // fish：FishAudio 模型 ID，空为默认音色
 	Sentence string `json:"sentence"`        // 试听台词
 	Demo     bool   `json:"demo"`            // 试听音频是否已缓存（由 API 层填充）
 }
@@ -108,10 +109,10 @@ var referenceDesigns = []ReferenceVoice{
 func ReferenceVoices() []ReferenceVoice {
 	descOf := map[string]string{
 		"mimo_default": "官方默认音色，稳定百搭",
-		"冰糖":          "官方女声，清亮甜美，最受欢迎",
-		"茉莉":          "官方女声，温婉大方，叙述感强",
-		"苏打":          "官方男声，干净清爽，日常口播",
-		"白桦":          "官方男声，沉稳磁性，朗读向",
+		"冰糖":           "官方女声，清亮甜美，最受欢迎",
+		"茉莉":           "官方女声，温婉大方，叙述感强",
+		"苏打":           "官方男声，干净清爽，日常口播",
+		"白桦":           "官方男声，沉稳磁性，朗读向",
 		"Mia":          "英文女声，自然流畅",
 		"Chloe":        "英文女声，明亮活泼",
 		"Milo":         "英文男声，沉稳清晰",
@@ -123,10 +124,10 @@ func ReferenceVoices() []ReferenceVoice {
 		"茉莉":           "我是茉莉。一段文字，一点耐心，就能变成有温度的声音。",
 		"苏打":           "我是苏打。喜欢的内容别只收藏，让声音陪你在路上继续听。",
 		"白桦":           "我是白桦。读一段文字给你听，愿这个下午刚好安静。",
-		"Mia":           "Hi, I'm Mia. Paste a link, and I will turn words into voice in seconds.",
-		"Chloe":         "Hey there, I'm Chloe. Text in, voice out — that simple.",
-		"Milo":          "This is Milo. Your words deserve a good voice.",
-		"Dean":          "Dean here. Deep, clear, and ready to read for you.",
+		"Mia":          "Hi, I'm Mia. Paste a link, and I will turn words into voice in seconds.",
+		"Chloe":        "Hey there, I'm Chloe. Text in, voice out — that simple.",
+		"Milo":         "This is Milo. Your words deserve a good voice.",
+		"Dean":         "Dean here. Deep, clear, and ready to read for you.",
 	}
 	out := make([]ReferenceVoice, 0, len(PresetVoices)+len(referenceDesigns))
 	for _, p := range PresetVoices {
@@ -223,6 +224,147 @@ type chatResp struct {
 	Message string `json:"message"`
 }
 
+// ---------- 语音识别（ASR） ----------
+
+type asrContent struct {
+	Type       string `json:"type"`
+	InputAudio struct {
+		Data   string `json:"data"`
+		Format string `json:"format,omitempty"`
+	} `json:"input_audio"`
+}
+
+type asrMessage struct {
+	Role    string       `json:"role"`
+	Content []asrContent `json:"content"`
+}
+
+type asrBody struct {
+	Model      string            `json:"model"`
+	Messages   []asrMessage      `json:"messages"`
+	ASROptions map[string]string `json:"asr_options,omitempty"`
+}
+
+type asrResp struct {
+	Choices []struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Message string `json:"message"`
+}
+
+// Transcribe 用 MiMo ASR 转写一段音频。format 仅支持 wav / mp3，
+// 音频 Base64 编码后不能超过 10 MB（约 2 分钟 24kHz 单声道 WAV）。
+func (c *Client) Transcribe(ctx context.Context, audio []byte, format, language string) (string, error) {
+	if strings.TrimSpace(c.APIKey) == "" {
+		return "", errors.New("尚未配置 MIMO API Key，请前往管理端「音色工坊」设置")
+	}
+	if len(audio) == 0 {
+		return "", errors.New("没有可转写的音频")
+	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format != "mp3" {
+		format = "wav"
+	}
+	if base64.StdEncoding.EncodedLen(len(audio)) > 10<<20 {
+		return "", errors.New("音频超过 MiMo 转写上限（Base64 后 10MB），请换更短的片段")
+	}
+	mime := "audio/wav"
+	if format == "mp3" {
+		mime = "audio/mpeg"
+	}
+	var msg asrMessage
+	msg.Role = "user"
+	msg.Content = []asrContent{{Type: "input_audio"}}
+	msg.Content[0].InputAudio.Data = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(audio)
+	language = strings.ToLower(strings.TrimSpace(language))
+	if language != "zh" && language != "en" {
+		language = "auto"
+	}
+	body := asrBody{
+		Model:      "mimo-v2.5-asr",
+		Messages:   []asrMessage{msg},
+		ASROptions: map[string]string{"language": language},
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/chat/completions", bytes.NewReader(raw))
+	if err != nil {
+		return "", fmt.Errorf("构造转写请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("api-key", c.APIKey)
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", errors.New("语音识别响应超时，请换更短的片段重试")
+		}
+		return "", fmt.Errorf("请求语音识别服务失败: %v", err)
+	}
+	defer resp.Body.Close()
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return "", errors.New("读取语音识别响应失败")
+	}
+	if resp.StatusCode >= 400 {
+		var e asrResp
+		_ = json.Unmarshal(payload, &e)
+		msgText := e.Message
+		if e.Error != nil && e.Error.Message != "" {
+			msgText = e.Error.Message
+		}
+		if msgText == "" {
+			msgText = strings.TrimSpace(string(payload))
+			if len(msgText) > 200 {
+				msgText = msgText[:200]
+			}
+		}
+		if resp.StatusCode == http.StatusPaymentRequired ||
+			strings.Contains(strings.ToLower(msgText), "insufficient") ||
+			strings.Contains(msgText, "余额不足") {
+			return "", errors.New("MiMo 账户余额不足，请充值或切换到 FishAudio")
+		}
+		return "", fmt.Errorf("语音识别返回 %d：%s", resp.StatusCode, msgText)
+	}
+	var out asrResp
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return "", errors.New("语音识别返回了无法解析的内容")
+	}
+	if len(out.Choices) == 0 {
+		return "", errors.New("语音识别没有返回文本")
+	}
+	content := bytes.TrimSpace(out.Choices[0].Message.Content)
+	if len(content) == 0 || string(content) == "null" {
+		return "", errors.New("没有识别到可用的语音内容")
+	}
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return strings.TrimSpace(text), nil
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &parts) == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Text != "" {
+				b.WriteString(p.Text)
+			}
+		}
+		return strings.TrimSpace(b.String()), nil
+	}
+	return "", errors.New("语音识别返回了无法识别的文本格式")
+}
+
 // Synthesize 合成语音，返回音频字节
 func (c *Client) Synthesize(ctx context.Context, req SynthRequest) ([]byte, error) {
 	if strings.TrimSpace(c.APIKey) == "" {
@@ -299,6 +441,10 @@ func (c *Client) synthesizeOne(ctx context.Context, req SynthRequest, text strin
 	if req.Style != "" && req.Mode != ModeDesign {
 		body.Messages = append(body.Messages, chatMessage{Role: "user", Content: req.Style})
 	}
+	// 官方 voiceclone 示例固定带一条空 user 消息；缺省时部分线路会回落到默认音色。
+	if req.Mode == ModeClone && req.Style == "" {
+		body.Messages = append(body.Messages, chatMessage{Role: "user", Content: ""})
+	}
 	body.Messages = append(body.Messages, chatMessage{Role: "assistant", Content: text})
 
 	raw, err := json.Marshal(body)
@@ -340,6 +486,11 @@ func (c *Client) synthesizeOne(ctx context.Context, req SynthRequest, text strin
 			if len(msg) > 200 {
 				msg = msg[:200]
 			}
+		}
+		if resp.StatusCode == http.StatusPaymentRequired ||
+			strings.Contains(strings.ToLower(msg), "insufficient") ||
+			strings.Contains(msg, "余额不足") {
+			return nil, errors.New("MiMo 账户余额不足，请充值或切换到 FishAudio")
 		}
 		return nil, fmt.Errorf("语音服务返回 %d：%s", resp.StatusCode, msg)
 	}
@@ -446,19 +597,6 @@ func wavDataChunk(b []byte) (int, int, bool) {
 	return 0, 0, false
 }
 
-// WAVDurationMs 解析 WAV 时长（毫秒）
-func WAVDurationMs(b []byte) int {
-	if len(b) < 44 || string(b[0:4]) != "RIFF" {
-		return 0
-	}
-	byteRate := int(binary.LittleEndian.Uint32(b[28:32]))
-	_, n, ok := wavDataChunk(b)
-	if !ok || byteRate <= 0 {
-		return 0
-	}
-	return int(int64(n) * 1000 / int64(byteRate))
-}
-
 // EstimateDurationMs 估算时长：WAV 精确解析，mp3 按 128kbps 估算
 func EstimateDurationMs(b []byte, mime string) int {
 	if ms := WAVDurationMs(b); ms > 0 {
@@ -468,28 +606,6 @@ func EstimateDurationMs(b []byte, mime string) int {
 		return int(int64(len(b)) * 8 * 1000 / 128000)
 	}
 	return 0
-}
-
-// DetectMime 依据文件头判断音频类型
-func DetectMime(b []byte) string {
-	if len(b) > 12 {
-		if string(b[0:4]) == "RIFF" && string(b[8:12]) == "WAVE" {
-			return "audio/wav"
-		}
-		if string(b[0:3]) == "ID3" {
-			return "audio/mpeg"
-		}
-		if b[0] == 0xFF && (b[1]&0xE0) == 0xE0 {
-			return "audio/mpeg"
-		}
-		if string(b[4:8]) == "ftyp" {
-			return "audio/mp4"
-		}
-		if string(b[0:4]) == "OggS" {
-			return "audio/ogg"
-		}
-	}
-	return ""
 }
 
 // DataURI 组装 data URI

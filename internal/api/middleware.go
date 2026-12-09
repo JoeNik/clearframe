@@ -102,8 +102,8 @@ func (l *ipLimiter) gc() {
 // ---------- 登录防爆破 ----------
 
 type loginGuard struct {
-	mu       sync.Mutex
-	fails    map[string]*failState
+	mu    sync.Mutex
+	fails map[string]*failState
 }
 
 type failState struct {
@@ -183,7 +183,7 @@ func (s *Server) securityMW(next http.Handler) http.Handler {
 		// 允许麦克风（音色工坊录音）与 blob 音频，其余收紧
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "+
-				"img-src 'self' data: blob: https:; media-src 'self' data: blob:; "+
+				"img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; "+
 				"connect-src 'self'; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
@@ -429,6 +429,7 @@ func (s *Server) housekeeping() {
 		s.guard.gc()
 		s.st.PurgeSessions()
 		s.st.PurgeEmailCodes()
+		designCacheGC()
 		cfg := s.st.Settings()
 		s.st.PurgeOldRenders(cfg.TTS.KeepRenderDay)
 		s.st.TrimLogs(20000)

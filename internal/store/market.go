@@ -137,6 +137,14 @@ type marketResp struct {
 	} `json:"data"`
 }
 
+// MarketSyncResult 一次上游同步的结果摘要，供后台提示与定时任务记录。
+type MarketSyncResult struct {
+	Synced        int      `json:"synced"`
+	NewInterfaces []string `json:"newInterfaces,omitempty"`
+	Offlined      []string `json:"offlined,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
+}
+
 // 接口分组：按 apiCode 归类，未知的归入「其他解析」
 func categoryOf(code string) (slug, name string) {
 	switch code {
@@ -152,15 +160,16 @@ func categoryOf(code string) (slug, name string) {
 // SyncFromMarket 从上游拉取接口清单并写入本地库。
 // base 形如 https://upstream.example.com（不含末尾斜杠）。
 // 返回同步的接口数量；已存在的按 apiCode 覆盖，不删除本地独有条目。
-func (s *Store) SyncFromMarket(base string) (int, []string, error) {
+func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
+	res := MarketSyncResult{}
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	if base == "" {
-		return 0, nil, fmt.Errorf("未配置上游地址")
+		return res, fmt.Errorf("未配置上游地址")
 	}
 	url := base + "/system-api/market/apis"
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return 0, nil, err
+		return res, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "ClearFrame-Sync/1.0")
@@ -175,22 +184,22 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("请求上游失败: %w", err)
+		return res, fmt.Errorf("请求上游失败: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, nil, fmt.Errorf("上游返回 %d", resp.StatusCode)
+		return res, fmt.Errorf("上游返回 %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return 0, nil, err
+		return res, err
 	}
 	var mr marketResp
 	if err := json.Unmarshal(raw, &mr); err != nil {
-		return 0, nil, fmt.Errorf("解析上游响应失败: %w", err)
+		return res, fmt.Errorf("解析上游响应失败: %w", err)
 	}
 	if mr.Code != 0 || len(mr.Data.Items) == 0 {
-		return 0, nil, fmt.Errorf("上游未返回接口清单（code=%d）", mr.Code)
+		return res, fmt.Errorf("上游未返回接口清单（code=%d）", mr.Code)
 	}
 
 	// 保证分类存在
@@ -200,7 +209,7 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 		{Slug: "tool", Name: "实用工具", Icon: "tool", Sort: 30},
 	} {
 		if _, err := s.UpsertCategory(c); err != nil {
-			return 0, nil, err
+			return res, err
 		}
 	}
 
@@ -217,7 +226,7 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 	now := time.Now().Unix()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, nil, err
+		return res, err
 	}
 	defer tx.Rollback()
 
@@ -301,11 +310,12 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 		if it.Status != 1 {
 			status = "offline"
 		}
-		// 上游计费状态快照：billingEnabled=1 表示上游开启计费
-		// （即使单价为 0，也可能是按量/按用户等级计价），price>0 为明码标价。
+		// 上游计费状态快照：billingEnabled=1 只代表接入了计费系统，
+		// 上游会给部分免费接口也返回 1；明确写“免费/Free”时不能判成收费。
+		// price>0 才是明码标价；billingEnabled=1 且没有免费标识时按按量计费处理。
 		// 只写 upstream_pricing/price/price_unit，不覆盖本地计费设置
 		upPricing := "free"
-		if it.BillingEnabled == 1 || float64(it.Price) > 0 {
+		if float64(it.Price) > 0 || (it.BillingEnabled == 1 && !isFreePriceLabel(it.PriceLabel)) {
 			upPricing = "paid"
 		}
 		upUnit := "次"
@@ -345,11 +355,60 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 
 		paramsJSON, _ := json.Marshal(params)
 
-		// 检测已有记录，用于「上游转收费 → 本地计费自动开启」提醒
-		var existMode string
+		// 检测已有记录，用于「上游转收费 → 自动下线 / 本地计费联动」提醒，
+		// 以及修正旧版本把 billingEnabled=1 误判成收费后自动打开的本地计费。
+		var existMode, existUpMode, existStatus string
+		var existPrice, existUpPrice float64
+		var existAutoOffline int
 		hasExist := false
-		if e := tx.QueryRow(`SELECT pricing_mode FROM interfaces WHERE slug = ?`, code).Scan(&existMode); e == nil {
+		if e := tx.QueryRow(`SELECT pricing_mode, price, upstream_pricing, upstream_price, status, auto_offline
+			FROM interfaces WHERE slug = ?`, code).Scan(&existMode, &existPrice, &existUpMode, &existUpPrice,
+			&existStatus, &existAutoOffline); e == nil {
 			hasExist = true
+		}
+		repairFree := hasExist && upPricing == "free" && existMode == "paid" &&
+			existPrice <= 0 && existUpMode == "paid" && existUpPrice <= 0
+		if repairFree {
+			warnings = append(warnings, fmt.Sprintf("%s: 上游计费状态为免费，本地误开的计费已自动关闭", code))
+		}
+
+		// 上游转收费的处理：
+		// - 新接口首次发现上游就收费：直接下线，并保留「未适配」状态
+		// - 已有接口从免费/未同步变为收费：自动下线并标记 auto_offline
+		// - 管理员手动恢复上线时 PatchInterface 会清掉 auto_offline，后续同步不会反复强制下线
+		autoOffline := 0
+		if !hasExist {
+			res.NewInterfaces = append(res.NewInterfaces, code)
+			if upPricing == "paid" {
+				status = "offline"
+				autoOffline = 1
+				res.Offlined = append(res.Offlined, code)
+				warnings = append(warnings, fmt.Sprintf("%s: 新接口上游为收费能力，已自动下线并标记为未适配", code))
+			}
+		} else if upPricing == "paid" {
+			switch {
+			case existUpMode != "paid":
+				status = "offline"
+				autoOffline = 1
+				res.Offlined = append(res.Offlined, code)
+				warnings = append(warnings, fmt.Sprintf("%s: 上游已转为收费，接口已自动下线", code))
+			case existAutoOffline != 0:
+				status = "offline"
+				autoOffline = 1
+			case existStatus != "online":
+				// 管理员已手动下线或设为维护，保留当前状态
+				status = existStatus
+			default:
+				// 管理员手动恢复上线，尊重人工判断
+				status = "online"
+			}
+		} else {
+			if existAutoOffline != 0 {
+				if status == "online" {
+					warnings = append(warnings, fmt.Sprintf("%s: 上游已恢复免费，接口已自动恢复上线", code))
+				}
+				autoOffline = 0
+			}
 		}
 
 		// 写入规则：
@@ -370,8 +429,8 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 			upstream_method, summary, description, params, body_example, response_example,
 			pricing_mode, price, price_unit, upstream_pricing, upstream_price, upstream_price_unit,
 			free_quota, requires_login, status, latency_ms,
-			popularity, tags, sort, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			popularity, tags, sort, first_seen_at, adapted, auto_offline, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(slug) DO UPDATE SET
 				name=excluded.name, category=excluded.category, method=excluded.method,
 				path=excluded.path, upstream_path=excluded.upstream_path,
@@ -380,27 +439,37 @@ func (s *Store) SyncFromMarket(base string) (int, []string, error) {
 				response_example=excluded.response_example,
 				upstream_pricing=excluded.upstream_pricing, upstream_price=excluded.upstream_price,
 				upstream_price_unit=excluded.upstream_price_unit,
-				pricing_mode=CASE WHEN excluded.upstream_pricing='paid' THEN 'paid' ELSE interfaces.pricing_mode END,
+				pricing_mode=CASE
+					WHEN excluded.upstream_pricing='paid' THEN 'paid'
+					WHEN excluded.upstream_pricing='free'
+						AND interfaces.pricing_mode='paid' AND interfaces.price<=0
+						AND interfaces.upstream_pricing='paid' AND interfaces.upstream_price<=0 THEN 'free'
+					ELSE interfaces.pricing_mode END,
 				price=CASE WHEN excluded.upstream_pricing='paid' AND excluded.upstream_price>0
 					THEN excluded.upstream_price ELSE interfaces.price END,
 				price_unit=CASE WHEN excluded.upstream_pricing='paid' AND excluded.upstream_price>0
 					THEN excluded.upstream_price_unit ELSE interfaces.price_unit END,
-				status=excluded.status, popularity=excluded.popularity,
+				status=excluded.status, auto_offline=excluded.auto_offline,
+				popularity=excluded.popularity,
 				tags=excluded.tags, sort=excluded.sort, updated_at=excluded.updated_at`,
 			code, it.Name, catSlug, method, "/v1/"+code, upPath,
 			method, firstLine(it.Description, it.DocSummary), desc, string(paramsJSON),
 			bodyExample, respExample, upPricing, float64(it.Price), upUnit,
 			upPricing, float64(it.Price), upUnit, 0, 0, status, 0,
-			popularity, strings.Join(tags, ","), (idx+1)*10, now, now)
+			popularity, strings.Join(tags, ","), (idx+1)*10, now, 0, autoOffline, now, now)
 		if err != nil {
-			return n, warnings, fmt.Errorf("写入 %s 失败: %w", code, err)
+			return res, fmt.Errorf("写入 %s 失败: %w", code, err)
 		}
 		n++
 	}
 	if err := tx.Commit(); err != nil {
-		return n, warnings, err
+		res.Synced = n
+		res.Warnings = warnings
+		return res, err
 	}
-	return n, warnings, nil
+	res.Synced = n
+	res.Warnings = warnings
+	return res, nil
 }
 
 // buildParamExample 依据参数表生成请求示例
@@ -455,6 +524,14 @@ func firstLine(a, b string) string {
 		s = string([]rune(s)[:60])
 	}
 	return s
+}
+
+// isFreePriceLabel 识别上游价格说明里的免费标识。
+// 上游市场会给部分免费接口返回 billingEnabled=1，但 price=0 且 priceLabel=免费；
+// 这种情况不能当收费接口处理。
+func isFreePriceLabel(label string) bool {
+	s := strings.ToLower(strings.TrimSpace(label))
+	return strings.Contains(s, "免费") || s == "free"
 }
 
 // trimZeros 去掉浮点数多余的 0（0.050 → 0.05，用于提示文案）

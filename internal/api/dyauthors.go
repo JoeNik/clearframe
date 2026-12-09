@@ -44,9 +44,9 @@ func (s *Server) handleDyAuthorList(w http.ResponseWriter, r *http.Request) {
 // dyAuthorPayload 关注请求体：要么带能力页结果（author+videos，零额外爬取），
 // 要么只带链接/sec_uid 由服务端自己拉取。
 type dyAuthorPayload struct {
-	URL    string         `json:"url"`
-	SecUID string         `json:"secUid"`
-	Author map[string]any `json:"author"`
+	URL    string           `json:"url"`
+	SecUID string           `json:"secUid"`
+	Author map[string]any   `json:"author"`
 	Videos []map[string]any `json:"videos"`
 }
 
@@ -229,10 +229,10 @@ func (s *Server) handleDyAuthorRefresh(w http.ResponseWriter, r *http.Request) {
 
 	updated, _ := s.st.GetDyAuthor(u.ID, au.ID)
 	writeOK(w, map[string]any{
-		"author":     updated,
-		"new_count":  newN,
-		"updated":    updN,
-		"pages":      pages,
+		"author":    updated,
+		"new_count": newN,
+		"updated":   updN,
+		"pages":     pages,
 	})
 }
 
@@ -395,11 +395,11 @@ func (s *Server) dyDeepQuery(secUID, awemeID string) error {
 		return errors.New("读取上游响应失败")
 	}
 	var out struct {
-		Code    json.Number `json:"code"`
-		Msg     string      `json:"msg"`
-		Data    struct {
+		Code json.Number `json:"code"`
+		Msg  string      `json:"msg"`
+		Data struct {
 			Extra struct {
-				Statistics   map[string]any `json:"statistics"`
+				Statistics      map[string]any `json:"statistics"`
 				StatisticsTrend map[string]any `json:"statistics_trend"`
 			} `json:"extra"`
 		} `json:"data"`

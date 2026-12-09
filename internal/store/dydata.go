@@ -31,47 +31,47 @@ type DyAuthor struct {
 
 // DyVideoInput 归一化后的作品数据（api 层从上游响应提取，store 层落库）
 type DyVideoInput struct {
-	AwemeID       string
-	Title         string
-	Desc          string
-	Kind          string
-	URL           string
-	Cover         string
-	CreateTime    int64
-	Duration      int
-	IsTop         bool
-	IsDeleted     bool
-	IsPrivate     bool
-	DiggCount     int64
-	CommentCount  int64
-	ShareCount    int64
-	CollectCount  int64
+	AwemeID      string
+	Title        string
+	Desc         string
+	Kind         string
+	URL          string
+	Cover        string
+	CreateTime   int64
+	Duration     int
+	IsTop        bool
+	IsDeleted    bool
+	IsPrivate    bool
+	DiggCount    int64
+	CommentCount int64
+	ShareCount   int64
+	CollectCount int64
 }
 
 // DyVideo 一条作品快照（含深查得到的播放量）
 type DyVideo struct {
-	ID            int64    `json:"id"`
-	SecUID        string   `json:"secUid"`
-	AwemeID       string   `json:"awemeId"`
-	Title         string   `json:"title"`
-	Desc          string   `json:"desc"`
-	Kind          string   `json:"kind"`
-	URL           string   `json:"url"`
-	Cover         string   `json:"cover"`
-	CreateTime    int64    `json:"createTime"`
-	Duration      int      `json:"duration"`
-	IsTop         bool     `json:"isTop"`
-	IsDeleted     bool     `json:"isDeleted"`
-	IsPrivate     bool     `json:"isPrivate"`
-	DiggCount     int64    `json:"diggCount"`
-	CommentCount  int64    `json:"commentCount"`
-	ShareCount    int64    `json:"shareCount"`
-	CollectCount  int64    `json:"collectCount"`
-	PlayCount     *int64   `json:"playCount"`
-	InteractRate  *float64 `json:"interactRate"`
-	StatsUpdatedAt int64   `json:"statsUpdatedAt"`
-	FirstSeenAt   int64    `json:"firstSeenAt"`
-	LastSeenAt    int64    `json:"lastSeenAt"`
+	ID             int64    `json:"id"`
+	SecUID         string   `json:"secUid"`
+	AwemeID        string   `json:"awemeId"`
+	Title          string   `json:"title"`
+	Desc           string   `json:"desc"`
+	Kind           string   `json:"kind"`
+	URL            string   `json:"url"`
+	Cover          string   `json:"cover"`
+	CreateTime     int64    `json:"createTime"`
+	Duration       int      `json:"duration"`
+	IsTop          bool     `json:"isTop"`
+	IsDeleted      bool     `json:"isDeleted"`
+	IsPrivate      bool     `json:"isPrivate"`
+	DiggCount      int64    `json:"diggCount"`
+	CommentCount   int64    `json:"commentCount"`
+	ShareCount     int64    `json:"shareCount"`
+	CollectCount   int64    `json:"collectCount"`
+	PlayCount      *int64   `json:"playCount"`
+	InteractRate   *float64 `json:"interactRate"`
+	StatsUpdatedAt int64    `json:"statsUpdatedAt"`
+	FirstSeenAt    int64    `json:"firstSeenAt"`
+	LastSeenAt     int64    `json:"lastSeenAt"`
 }
 
 const dyAuthorCols = `id, user_id, sec_uid, nickname, avatar, signature, follower_count,

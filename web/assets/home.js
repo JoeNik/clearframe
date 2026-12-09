@@ -3,6 +3,25 @@
   'use strict';
   const { $, $$, icon, esc, api, renderHeader, renderFooter, renderAds, toast } = window.UI;
 
+  // 首页默认从顶部进入：刷新、前进/后退时不再沿用浏览器恢复的旧滚动位置。
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+  function navigationType() {
+    try {
+      const nav = performance.getEntriesByType('navigation')[0];
+      return nav && nav.type ? nav.type : 'navigate';
+    } catch (e) {
+      return 'navigate';
+    }
+  }
+
+  // 只有真正从链接/地址栏进入带锚点的 URL 才允许跳区块；
+  // 刷新或历史返回时一律回到页面顶部。
+  const initialNavType = navigationType();
+  const initialHashID = location.hash.length > 1 ? location.hash.slice(1) : '';
+  const honorInitialHash = !!initialHashID && initialNavType === 'navigate';
+  if (!honorInitialHash) window.scrollTo(0, 0);
+
   let BOOT = null;
   let IFACES = [];
   let CATS = [];
@@ -18,11 +37,12 @@
     { re: /doubao/i, slug: 'doubao', label: '豆包' },
     { re: /jimeng/i, slug: 'jimeng', label: '即梦' },
     { re: /dola/i, slug: 'dola', label: 'Dola' },
-    { re: /(xiaohongshu|xhslink)/i, slug: 'svparse', label: '小红书' }
+    { re: /(xiaohongshu|xhslink)/i, slug: 'svparse', label: '小红书',
+      unsupported: '上游解析通道目前不支持小红书链接，短链和带 xsec_token 的作品页都会被拒绝。' }
   ];
 
   const CHIPS = [
-    { label: '抖音', slug: 'dyjx', demo: 'https://v.douyin.com/XBwlKFr1ya0/' },
+    { label: '抖音', slug: 'dyjx', demo: '' },
     { label: '作品数据', slug: 'dytj', demo: 'https://www.douyin.com/video/7699804945230384411' },
     { label: '快手', slug: 'ksjx', demo: 'https://v.kuaishou.com/KAjGG5zb' },
     { label: 'B站', slug: 'bilibili', demo: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
@@ -41,13 +61,18 @@
   };
 
   function pick(url) {
-    for (const r of RULES) if (r.re.test(url)) return { slug: r.slug, label: r.label };
+    for (const r of RULES) if (r.re.test(url)) {
+      return { slug: r.slug, label: r.label, unsupported: r.unsupported || '' };
+    }
     return { slug: 'svparse', label: '聚合解析' };
   }
 
   function extractUrl(text) {
-    const m = String(text || '').match(/https?:\/\/[^\s，,、"'）)】\]]+/);
-    return m ? m[0] : String(text || '').trim();
+    // 分享文案常把中文说明直接粘在链接后面；URL 里不会出现裸中文/全角标点，遇到就截断。
+    const m = String(text || '').match(/https?:\/\/[^\s　-〿一-鿿＀-￯"'）)】\]]+/);
+    let url = m ? m[0] : String(text || '').trim();
+    // 分享文案常在链接末尾紧跟中文标点或右括号；它们不是 URL 的一部分。
+    return url.replace(/[。！？；：、，…]+$/, '').replace(/[）)\]】》」』”’]+$/, '');
   }
 
   // ---------- 调用 ----------
@@ -104,6 +129,11 @@
     const btn = $('#btnParse');
     const st = $('#parseStatus');
     const wrap = $('#resultWrap');
+    if (target.unsupported) {
+      st.innerHTML = '';
+      showUnsupported(target.label, target.unsupported);
+      return;
+    }
     BUSY = true;
     btn.disabled = true;
     $('#btnParseText').textContent = '解析中';
@@ -134,18 +164,41 @@
     }
   }
 
-  function showError(msg, code, label) {
-    $('#parseStatus').innerHTML = '';
-    const rate = Number(code) === 429 || /频繁|限流|稍后/.test(String(msg));
+  function showUnsupported(label, msg) {
     $('#resultWrap').innerHTML =
       '<div class="result-card err">' +
         '<div class="err-ico">' + icon('alert', 22) + '</div>' +
-        '<div><div class="err-title">' + (rate ? '上游临时限流' : '解析失败') + '</div>' +
+        '<div><div class="err-title">暂不支持' + esc(label) + '解析</div>' +
           '<div class="err-msg">' + esc(msg) + '</div>' +
-          '<div class="err-hint">' + (rate
-            ? '等 1 分钟左右再点一次「立即解析」即可，不用换链接；刚解析过的内容 60 秒内会直接命中缓存。'
-            : '通道：' + esc(label) + (code ? ' · 状态码 ' + esc(String(code)) : '') +
-              '　可以换一个平台或稍后重试。') + '</div></div>' +
+          '<div class="err-hint">可以换抖音、快手、B站、视频号等平台的链接试试。</div></div>' +
+      '</div>';
+  }
+
+  function showError(msg, code, label) {
+    $('#parseStatus').innerHTML = '';
+    const text = String(msg || '');
+    const quota = /额度|次数已用完|免费次数/.test(text);
+    const config = /网关已暂停|gateway_disabled|上游密钥未配置|尚未配置上游地址/.test(text);
+    const rate = !quota && !config &&
+      (Number(code) === 429 || /频繁|限流|rate limit|too many requests/i.test(text));
+    const xhsHint = label === '小红书' && /参数.*平台|平台.*参数/.test(text)
+      ? '小红书请用 App 里刚复制的完整分享文案（保留链接里的 xsec_token 参数）；裸链接、手拼链接或过期短链会被上游拒绝。'
+      : '';
+    const title = quota ? '今日次数已用完' : config ? '解析服务未开启' : rate ? '上游临时限流' : '解析失败';
+    const hint = quota
+      ? '登录后额度更高，或明天再来。'
+      : config
+        ? '站点解析网关当前未开启或未配置上游密钥，请在管理后台检查后重试。'
+        : rate
+          ? '等 1 分钟左右再点一次「立即解析」即可，不用换链接；刚解析过的内容 60 秒内会直接命中缓存。'
+          : (xhsHint || ('通道：' + esc(label) + (code ? ' · 状态码 ' + esc(String(code)) : '') +
+            '　可以换一个平台或稍后重试。'));
+    $('#resultWrap').innerHTML =
+      '<div class="result-card err">' +
+        '<div class="err-ico">' + icon('alert', 22) + '</div>' +
+        '<div><div class="err-title">' + title + '</div>' +
+          '<div class="err-msg">' + esc(msg) + '</div>' +
+          '<div class="err-hint">' + hint + '</div></div>' +
       '</div>';
   }
 
@@ -176,12 +229,15 @@
     const priceBadge = it.pricingMode === 'paid'
       ? '<span class="cap-badge paid">¥' + (Number(it.price) || 0) + '/' + esc(it.priceUnit || '次') + '</span>'
       : '<span class="cap-badge free">免费</span>';
+    const flags = (it.isNew ? '<span class="cap-badge new">新接入</span>' : '') +
+      (!it.adapted ? '<span class="cap-badge pending">适配中</span>' : '');
     return '<a class="cap-card' + (wide ? ' cap-wide' : '') + '" href="/cap/' + esc(it.slug) + '" data-spot>' +
       '<div class="cap-glow"></div>' +
       '<div class="cap-top"><span class="cap-ico">' + icon(ico, 18) + '</span>' + badge + priceBadge +
         '<span class="cap-arrow">' + icon('arrow', 15) + '</span></div>' +
       '<div class="cap-name">' + esc(it.name) + '</div>' +
       '<div class="cap-desc">' + esc(it.summary || '') + '</div>' +
+      (flags ? '<div class="cap-flags">' + flags + '</div>' : '') +
       (demo ? '<div class="cap-demo">' + miniSpark() + '</div>' : '') +
       '<div class="cap-foot"><span class="cap-go">立即使用</span>' +
         (it.popularity ? '<span class="cap-heat">' + (it.popularity / 10).toFixed(0) + '% 热度</span>' : '') +
@@ -268,16 +324,23 @@
     if (site.desc) $('#heroSub').textContent = site.desc;
 
     CATS = BOOT.categories || [];
-    try {
-      const res = await api.get('/api/public/interfaces?limit=300');
-      IFACES = res.items || [];
-    } catch (e) { IFACES = []; }
+    const capsOn = site.capabilitiesEnabled !== false;
+    if (!capsOn) {
+      const capSec = $('#capabilities');
+      if (capSec) capSec.classList.add('hidden');
+      const cnt = $('#capCount');
+      if (cnt) cnt.textContent = '—';
+    } else {
+      try {
+        const res = await api.get('/api/public/interfaces?limit=300');
+        IFACES = res.items || [];
+      } catch (e) { IFACES = []; }
+      renderCapabilities();
+      const cnt = $('#capCount');
+      if (cnt) cnt.textContent = String(IFACES.length);
+    }
 
     renderPlatformChips();
-    renderCapabilities();
-
-    const cnt = $('#capCount');
-    if (cnt) cnt.textContent = String(IFACES.length);
 
     $('#btnParse').addEventListener('click', parse);
     $('#urlInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') parse(); });
@@ -293,12 +356,14 @@
 
     if (window.FX) window.FX.init();
 
-    // 能力区是异步渲染的，锚点要等渲染完再定位（用瞬时跳转，避免平滑滚动被布局变化打断）
-    if (location.hash) {
-      const target = document.querySelector(location.hash);
+    // 能力区是异步渲染的，锚点要等渲染完再定位。首页默认位置始终是顶部。
+    if (honorInitialHash) {
+      const target = document.getElementById(initialHashID);
       if (target) setTimeout(function () {
         target.scrollIntoView({ block: 'start' });
       }, 60);
+    } else {
+      window.scrollTo(0, 0);
     }
   }
 

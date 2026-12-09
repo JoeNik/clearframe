@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jxivideo/internal/store"
@@ -27,6 +28,7 @@ type Server struct {
 	trustFwd  bool
 	publicDir string
 	mux       *http.ServeMux
+	syncMu    sync.Mutex
 }
 
 // New 构造服务
@@ -45,6 +47,7 @@ func New(st *store.Store, assets embed.FS) *Server {
 	}
 	s.routes()
 	go s.housekeeping()
+	go s.upstreamSyncLoop()
 	return s
 }
 
@@ -59,11 +62,17 @@ func (s *Server) routes() {
 
 	// ---- 页面 ----
 	m.HandleFunc("GET /{$}", s.page("index.html"))
-	m.HandleFunc("GET /cap/{slug}", s.page("cap.html"))
+	m.HandleFunc("GET /cap/{slug}", s.featurePage("cap.html", func(c store.Settings) bool {
+		return c.CapabilitiesEnabled
+	}, "能力目录已被管理员关闭"))
 	m.HandleFunc("GET /interface/{slug}", s.redirectTo("/cap/{slug}"))
 	m.HandleFunc("GET /console", s.page("console.html"))
-	m.HandleFunc("GET /authors", s.page("authors.html"))
-	m.HandleFunc("GET /tts", s.page("tts.html"))
+	m.HandleFunc("GET /authors", s.featurePage("authors.html", func(c store.Settings) bool {
+		return c.AuthorsEnabled
+	}, "「我的作者」已被管理员关闭"))
+	m.HandleFunc("GET /tts", s.featurePage("tts.html", func(c store.Settings) bool {
+		return c.TTS.Enabled && (c.TTS.MimoEnabled || c.TTS.Fish.Enabled)
+	}, "音色工坊已被管理员关闭"))
 	m.HandleFunc("GET /admin", s.page("admin.html"))
 	m.HandleFunc("GET /admin/{rest...}", s.page("admin.html"))
 
@@ -99,12 +108,22 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/usage", login(s.handleMyUsage))
 
 	// ---- 我的作者（抖音关注与作品快照，登录用户）----
-	m.HandleFunc("GET /api/dy/authors", s.requireLogin(s.handleDyAuthorList))
-	m.HandleFunc("POST /api/dy/authors", s.requireLogin(s.handleDyAuthorAdd))
-	m.HandleFunc("DELETE /api/dy/authors/{id}", s.requireLogin(s.handleDyAuthorDelete))
-	m.HandleFunc("POST /api/dy/authors/{id}/refresh", s.requireLogin(s.handleDyAuthorRefresh))
-	m.HandleFunc("GET /api/dy/authors/{id}/videos", s.requireLogin(s.handleDyAuthorVideos))
-	m.HandleFunc("POST /api/dy/authors/{id}/stats", s.requireLogin(s.handleDyAuthorStats))
+	// 功能开关关闭时整个入口隐藏，API 直接 404，不再返回数据。
+	authors := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !s.st.Settings().AuthorsEnabled {
+				writeErr(w, http.StatusNotFound, "disabled", "「我的作者」已被管理员关闭")
+				return
+			}
+			s.requireLogin(h)(w, r)
+		}
+	}
+	m.HandleFunc("GET /api/dy/authors", authors(s.handleDyAuthorList))
+	m.HandleFunc("POST /api/dy/authors", authors(s.handleDyAuthorAdd))
+	m.HandleFunc("DELETE /api/dy/authors/{id}", authors(s.handleDyAuthorDelete))
+	m.HandleFunc("POST /api/dy/authors/{id}/refresh", authors(s.handleDyAuthorRefresh))
+	m.HandleFunc("GET /api/dy/authors/{id}/videos", authors(s.handleDyAuthorVideos))
+	m.HandleFunc("POST /api/dy/authors/{id}/stats", authors(s.handleDyAuthorStats))
 
 	// ---- 音色工坊 ----
 	m.HandleFunc("GET /api/tts/config", s.handleTTSConfig)
@@ -117,7 +136,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/tts/voices/delete", s.handleDeleteVoices)
 	m.HandleFunc("POST /api/tts/voices/clear", s.handleClearVoices)
 	m.HandleFunc("GET /api/tts/voices/download", s.handleDownloadVoices)
+	m.HandleFunc("POST /api/tts/transcribe", s.handleTTSTranscribe)
 	m.HandleFunc("POST /api/tts/synthesize", s.handleSynthesize)
+	m.HandleFunc("POST /api/tts/voice-design", s.handleVoiceDesign)
+	m.HandleFunc("GET /api/tts/voice-design/{token}/{index}/audio", s.handleVoiceDesignAudio)
+	m.HandleFunc("POST /api/tts/voice-design/commit", s.handleVoiceDesignCommit)
 	m.HandleFunc("GET /api/tts/renders", s.handleListRenders)
 	m.HandleFunc("GET /api/tts/renders/{id}/audio", s.handleRenderAudio)
 	m.HandleFunc("POST /api/tts/renders/delete", s.handleDeleteRenders)
@@ -147,6 +170,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/admin/export", adm(s.handleAdminExport))
 	m.HandleFunc("POST /api/admin/import", adm(s.handleAdminImport))
 	m.HandleFunc("GET /api/admin/voices", adm(s.handleAdminVoices))
+	m.HandleFunc("PATCH /api/admin/voices/{id}", adm(s.handleAdminUpdateVoice))
+	m.HandleFunc("GET /api/admin/tts/fish-voices", adm(s.handleAdminFishVoices))
+	m.HandleFunc("GET /api/admin/tts/fish-demo", adm(s.handleAdminFishDemo))
 	m.HandleFunc("GET /api/admin/keys", adm(s.handleAdminKeys))
 	m.HandleFunc("POST /api/admin/keys", adm(s.handleAdminCreateKeyFor))
 	m.HandleFunc("PATCH /api/admin/keys/{id}", adm(s.handleAdminUpdateKey))
@@ -210,6 +236,28 @@ func (s *Server) page(name string) http.HandlerFunc {
 	}
 }
 
+// featurePage 关闭的功能直接返回 404，避免只隐藏入口但页面仍可打开。
+func (s *Server) featurePage(name string, enabled func(store.Settings) bool, message string) http.HandlerFunc {
+	page := s.page(name)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !enabled(s.st.Settings()) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8">`+
+				`<meta name="viewport" content="width=device-width,initial-scale=1">`+
+				`<title>功能未开启</title>`+
+				`<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#f1f4ef;color:#0d1411;font-family:system-ui,sans-serif">`+
+				`<div style="text-align:center;padding:32px"><div style="display:inline-flex;align-items:center;gap:9px"><span style="display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#c6f24e;color:#11170b;font:800 10px/1 ui-monospace,monospace;letter-spacing:-.02em">CF</span><span style="font:600 11px/1 ui-monospace,monospace;letter-spacing:.14em;color:#5e6b63">CLEARFRAME</span></div>`+
+				`<h1 style="margin:22px 0 10px;font-size:28px;letter-spacing:-.035em">`+esc(message)+`</h1>`+
+				`<p style="margin:0 0 26px;color:#617068;font-size:14px">需要时请联系站点管理员开启。</p>`+
+				`<a href="/" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:10px;background:#0d1411;color:#f1f4ef;text-decoration:none;font-size:14px">返回首页</a></div>`+
+				`</body></html>`)
+			return
+		}
+		page(w, r)
+	}
+}
+
 // redirectTo 生成 302 跳转，用于兼容旧链接（如 /interface/{slug} → /cap/{slug}）
 func (s *Server) redirectTo(pattern string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +289,16 @@ code{background:#15171c;padding:2px 6px;border-radius:4px;font-size:13px}</style
 func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f1115"/><path d="M9 22V10h5.2c2.4 0 4 1.3 4 3.4 0 1.5-.8 2.5-2.1 3 1.7.4 2.8 1.6 2.8 3.4 0 2.4-1.8 3.9-4.5 3.9H9Zm2.9-7.1h2c1 0 1.6-.5 1.6-1.3s-.6-1.3-1.6-1.3h-2v2.6Zm0 4.8h2.2c1.1 0 1.8-.5 1.8-1.5s-.7-1.5-1.8-1.5h-2.2v3Z" fill="#c6f24e"/><circle cx="23" cy="20" r="2.4" fill="#c6f24e"/></svg>`)
+	io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">`+
+		`<rect width="32" height="32" rx="8" fill="#c6f24e"/>`+
+		`<g fill="none" stroke="#11170b" stroke-width="2" stroke-linecap="round">`+
+		`<path d="M11 6H8.5A2.5 2.5 0 0 0 6 8.5V11"/>`+
+		`<path d="M21 6h2.5A2.5 2.5 0 0 1 26 8.5V11"/>`+
+		`<path d="M6 21v2.5A2.5 2.5 0 0 0 8.5 26H11"/>`+
+		`<path d="M26 21v2.5a2.5 2.5 0 0 1-2.5 2.5H21"/>`+
+		`</g>`+
+		`<path d="M10 15.5h3l2-4.8 3 10 2-5.2h2" fill="none" stroke="#11170b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`+
+		`</svg>`)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

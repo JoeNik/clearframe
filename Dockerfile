@@ -15,7 +15,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server 
 # ---------- runtime ----------
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata \
+# ffmpeg 用于把上传的 MP4/MOV/MKV 等视频自动抽取为音频样本
+RUN apk add --no-cache ca-certificates tzdata ffmpeg \
     && adduser -D -u 10001 -s /sbin/nologin app
 
 WORKDIR /app

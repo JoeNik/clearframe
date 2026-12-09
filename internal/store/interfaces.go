@@ -58,29 +58,35 @@ func (s *Store) DeleteCategory(slug string) error {
 const ifaceCols = `id, slug, name, category, method, path, upstream_path, upstream_method, summary, description, params,
 	body_example, response_example, pricing_mode, price, price_unit, free_quota,
 	upstream_pricing, upstream_price, upstream_price_unit,
-	requires_login, status, latency_ms, popularity, tags, sort, created_at, updated_at`
+	requires_login, status, latency_ms, popularity, tags, sort, created_at, updated_at,
+	first_seen_at, adapted, auto_offline`
 
 func scanIface(sc interface{ Scan(...any) error }) (Interface, error) {
 	var it Interface
 	var params, tags string
-	var created, updated int64
-	var requiresLogin int
+	var created, updated, firstSeen int64
+	var requiresLogin, adapted, autoOffline int
 	err := sc.Scan(&it.ID, &it.Slug, &it.Name, &it.Category, &it.Method, &it.Path,
 		&it.UpstreamPath, &it.UpstreamMethod, &it.Summary,
 		&it.Description, &params, &it.BodyExample, &it.ResponseExample, &it.PricingMode,
 		&it.Price, &it.PriceUnit, &it.FreeQuota,
 		&it.UpstreamPricing, &it.UpstreamPrice, &it.UpstreamPriceUnit,
 		&requiresLogin, &it.Status, &it.LatencyMs,
-		&it.Popularity, &tags, &it.Sort, &created, &updated)
+		&it.Popularity, &tags, &it.Sort, &created, &updated,
+		&firstSeen, &adapted, &autoOffline)
 	if err != nil {
 		return it, err
 	}
 	it.RequiresLogin = requiresLogin != 0
+	it.Adapted = adapted != 0
+	it.AutoOffline = autoOffline != 0
 	it.Params = []Param{}
 	_ = json.Unmarshal([]byte(params), &it.Params)
 	it.Tags = splitTags(tags)
 	it.CreatedAt = time.Unix(created, 0)
 	it.UpdatedAt = time.Unix(updated, 0)
+	it.FirstSeenAt = time.Unix(firstSeen, 0)
+	it.IsNew = firstSeen > 0 && time.Since(it.FirstSeenAt) < 14*24*time.Hour
 	return it, nil
 }
 
@@ -194,12 +200,14 @@ func (s *Store) SaveInterface(it Interface) (Interface, error) {
 	} else {
 		res, err := s.db.Exec(`INSERT INTO interfaces(slug, name, category, method, path, upstream_path, upstream_method, summary,
 			description, params, body_example, response_example, pricing_mode, price, price_unit,
-			free_quota, requires_login, status, latency_ms, popularity, tags, sort, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			free_quota, requires_login, status, latency_ms, popularity, tags, sort,
+			first_seen_at, adapted, auto_offline, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			it.Slug, it.Name, it.Category, it.Method, it.Path, it.UpstreamPath, it.UpstreamMethod, it.Summary, it.Description,
 			string(params), it.BodyExample, it.ResponseExample, it.PricingMode, it.Price,
 			it.PriceUnit, it.FreeQuota, boolInt(it.RequiresLogin), it.Status, it.LatencyMs,
-			it.Popularity, strings.Join(it.Tags, ","), it.Sort, now, now)
+			it.Popularity, strings.Join(it.Tags, ","), it.Sort,
+			now, 1, 0, now, now)
 		if err != nil {
 			return it, err
 		}
@@ -225,9 +233,11 @@ func (s *Store) PatchInterface(id int64, fields map[string]any) error {
 		"latencyMs":      "latency_ms",
 		"upstreamPath":   "upstream_path",
 		"upstreamMethod": "upstream_method",
+		"adapted":        "adapted",
 	}
 	sets := []string{}
 	args := []any{}
+	_, statusTouched := fields["status"]
 	for k, v := range fields {
 		col, ok := allowed[k]
 		if !ok {
@@ -241,6 +251,11 @@ func (s *Store) PatchInterface(id int64, fields map[string]any) error {
 	}
 	if len(sets) == 0 {
 		return errors.New("没有可更新的字段")
+	}
+	// 管理员手动切换上下线代表明确意图：清掉自动下线标记，
+	// 这样后续定时同步不会把管理员刚恢复的接口再次强制下线。
+	if statusTouched {
+		sets = append(sets, "auto_offline = 0")
 	}
 	sets = append(sets, "updated_at = ?")
 	args = append(args, time.Now().Unix(), id)
@@ -287,8 +302,9 @@ func (s *Store) BulkReplaceInterfaces(list []Interface, wipe bool) (int, error) 
 		now := time.Now().Unix()
 		_, err := tx.Exec(`INSERT INTO interfaces(slug, name, category, method, path, upstream_path, upstream_method, summary,
 			description, params, body_example, response_example, pricing_mode, price, price_unit,
-			free_quota, requires_login, status, latency_ms, popularity, tags, sort, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			free_quota, requires_login, status, latency_ms, popularity, tags, sort,
+			first_seen_at, adapted, auto_offline, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(slug) DO UPDATE SET name=excluded.name, category=excluded.category,
 			method=excluded.method, path=excluded.path, upstream_path=excluded.upstream_path,
 			upstream_method=excluded.upstream_method, summary=excluded.summary,
@@ -300,7 +316,8 @@ func (s *Store) BulkReplaceInterfaces(list []Interface, wipe bool) (int, error) 
 			it.Slug, it.Name, it.Category, it.Method, it.Path, it.UpstreamPath, it.UpstreamMethod, it.Summary, it.Description,
 			string(params), it.BodyExample, it.ResponseExample, it.PricingMode, it.Price,
 			it.PriceUnit, it.FreeQuota, boolInt(it.RequiresLogin), it.Status, it.LatencyMs,
-			it.Popularity, strings.Join(it.Tags, ","), it.Sort, now, now)
+			it.Popularity, strings.Join(it.Tags, ","), it.Sort,
+			now, 1, 0, now, now)
 		if err != nil {
 			return n, err
 		}

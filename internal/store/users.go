@@ -270,7 +270,7 @@ func (s *Store) CreateVoice(v Voice, audio []byte) (Voice, error) {
 
 // ListVoices 列出音色（owner 为空表示全部）
 func (s *Store) ListVoices(owner string, limit int) ([]Voice, error) {
-	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, created_at,
+	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, created_at,
 		CASE WHEN audio IS NULL OR length(audio) = 0 THEN 0 ELSE 1 END FROM voices`
 	args := []any{}
 	if owner != "" {
@@ -291,11 +291,42 @@ func (s *Store) ListVoices(owner string, limit int) ([]Voice, error) {
 	for rows.Next() {
 		var v Voice
 		var created int64
-		var has int
+		var published, has int
 		if err := rows.Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs,
-			&v.Source, &v.Note, &created, &has); err != nil {
+			&v.Source, &v.Note, &v.FishModelID, &published, &created, &has); err != nil {
 			return nil, err
 		}
+		v.Published = published == 1
+		v.CreatedAt = time.Unix(created, 0)
+		v.HasAudio = has == 1
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// ListAvailableVoices 列出当前用户可用的音色：自己的样本 + 管理员已发布的公共音色。
+func (s *Store) ListAvailableVoices(owner string, limit int) ([]Voice, error) {
+	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, created_at,
+		CASE WHEN audio IS NULL OR length(audio) = 0 THEN 0 ELSE 1 END FROM voices
+		WHERE owner = ? OR published = 1 ORDER BY published DESC, id DESC LIMIT ?`
+	if limit <= 0 {
+		limit = 300
+	}
+	rows, err := s.db.Query(q, owner, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Voice{}
+	for rows.Next() {
+		var v Voice
+		var created int64
+		var published, has int
+		if err := rows.Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs,
+			&v.Source, &v.Note, &v.FishModelID, &published, &created, &has); err != nil {
+			return nil, err
+		}
+		v.Published = published == 1
 		v.CreatedAt = time.Unix(created, 0)
 		v.HasAudio = has == 1
 		out = append(out, v)
@@ -308,15 +339,17 @@ func (s *Store) GetVoice(id int64) (Voice, error) {
 	var v Voice
 	var created int64
 	var has int
-	err := s.db.QueryRow(`SELECT id, name, owner, mime, size, duration_ms, source, note, created_at,
+	var published int
+	err := s.db.QueryRow(`SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, created_at,
 		CASE WHEN audio IS NULL OR length(audio) = 0 THEN 0 ELSE 1 END FROM voices WHERE id = ?`, id).
-		Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs, &v.Source, &v.Note, &created, &has)
+		Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs, &v.Source, &v.Note, &v.FishModelID, &published, &created, &has)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
 	if err != nil {
 		return v, err
 	}
+	v.Published = published == 1
 	v.CreatedAt = time.Unix(created, 0)
 	v.HasAudio = has == 1
 	return v, nil
@@ -339,7 +372,20 @@ func (s *Store) RenameVoice(id int64, name string) error {
 	return err
 }
 
-// DeleteVoices 批量删除音色
+// SetVoiceFishModel 记录 FishAudio 持久克隆模型 ID
+func (s *Store) SetVoiceFishModel(id int64, modelID string) error {
+	_, err := s.db.Exec(`UPDATE voices SET fish_model_id = ? WHERE id = ?`, modelID, id)
+	return err
+}
+
+// SetVoicePublished 发布/取消发布音色。仅后台管理员接口调用。
+func (s *Store) SetVoicePublished(id int64, published bool) error {
+	_, err := s.db.Exec(`UPDATE voices SET published = ? WHERE id = ?`, boolInt(published), id)
+	return err
+}
+
+// DeleteVoices 批量删除音色。owner 非空时只允许删除该用户自己的未发布音色，
+// 避免用户删除管理员已发布到全站的公共音色。
 func (s *Store) DeleteVoices(ids []int64, owner string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -349,7 +395,7 @@ func (s *Store) DeleteVoices(ids []int64, owner string) (int64, error) {
 		q := `DELETE FROM voices WHERE id = ?`
 		args := []any{id}
 		if owner != "" {
-			q += ` AND owner = ?`
+			q += ` AND owner = ? AND published = 0`
 			args = append(args, owner)
 		}
 		res, err := s.db.Exec(q, args...)
@@ -367,8 +413,8 @@ func (s *Store) DeleteVoices(ids []int64, owner string) (int64, error) {
 // CreateRender 保存合成结果
 func (s *Store) CreateRender(r Render, audio []byte) (Render, error) {
 	now := time.Now()
-	res, err := s.db.Exec(`INSERT INTO renders(owner, voice_id, voice_name, text, style, format, size, duration_ms, audio, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, r.Owner, r.VoiceID, r.VoiceName, r.Text, r.Style,
+	res, err := s.db.Exec(`INSERT INTO renders(owner, voice_id, voice_name, model, text, style, format, size, duration_ms, audio, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.Owner, r.VoiceID, r.VoiceName, r.Model, r.Text, r.Style,
 		r.Format, len(audio), r.DurationMs, audio, now.Unix())
 	if err != nil {
 		return r, err
@@ -381,7 +427,7 @@ func (s *Store) CreateRender(r Render, audio []byte) (Render, error) {
 
 // ListRenders 列出合成记录
 func (s *Store) ListRenders(owner string, limit int) ([]Render, error) {
-	q := `SELECT id, owner, voice_id, voice_name, text, style, format, size, duration_ms, created_at
+	q := `SELECT id, owner, voice_id, voice_name, model, text, style, format, size, duration_ms, created_at
 		FROM renders`
 	args := []any{}
 	if owner != "" {
@@ -402,7 +448,7 @@ func (s *Store) ListRenders(owner string, limit int) ([]Render, error) {
 	for rows.Next() {
 		var r Render
 		var created int64
-		if err := rows.Scan(&r.ID, &r.Owner, &r.VoiceID, &r.VoiceName, &r.Text, &r.Style,
+		if err := rows.Scan(&r.ID, &r.Owner, &r.VoiceID, &r.VoiceName, &r.Model, &r.Text, &r.Style,
 			&r.Format, &r.Size, &r.DurationMs, &created); err != nil {
 			return nil, err
 		}
@@ -412,15 +458,23 @@ func (s *Store) ListRenders(owner string, limit int) ([]Render, error) {
 	return out, rows.Err()
 }
 
-// RenderAudio 读取合成音频
-func (s *Store) RenderAudio(id int64) ([]byte, string, string, error) {
+// RenderByID 读取合成记录及音频
+func (s *Store) RenderByID(id int64) (Render, []byte, error) {
+	var r Render
 	var data []byte
-	var format, text string
-	err := s.db.QueryRow(`SELECT audio, format, text FROM renders WHERE id = ?`, id).Scan(&data, &format, &text)
+	var created int64
+	err := s.db.QueryRow(`SELECT id, owner, voice_id, voice_name, model, text, style, format,
+		size, duration_ms, audio, created_at FROM renders WHERE id = ?`, id).Scan(
+		&r.ID, &r.Owner, &r.VoiceID, &r.VoiceName, &r.Model, &r.Text, &r.Style, &r.Format,
+		&r.Size, &r.DurationMs, &data, &created)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", "", ErrNotFound
+		return Render{}, nil, ErrNotFound
 	}
-	return data, format, text, err
+	if err != nil {
+		return Render{}, nil, err
+	}
+	r.CreatedAt = time.Unix(created, 0)
+	return r, data, nil
 }
 
 // DeleteRenders 批量删除合成记录

@@ -33,10 +33,67 @@
   }
   function escClose(e) { if (e.key === 'Escape') closeModal(); }
   function closeModal() {
+    if (window.__stopFishPreview) window.__stopFishPreview();
     $('#modalRoot').innerHTML = '';
     document.removeEventListener('keydown', escClose);
   }
   window.__closeModal = closeModal;
+
+  // FishAudio 试听：预置列表与公共音色库共用一支音频，避免叠音；
+  // 后台接口按 refId 缓存，同一音色反复试听不会重复消耗额度。
+  let FISH_PREVIEW_AUDIO = null;
+  let FISH_PREVIEW_BTN = null;
+  let FISH_PREVIEW_URL = null;
+
+  function stopFishPreview() {
+    if (FISH_PREVIEW_AUDIO) {
+      FISH_PREVIEW_AUDIO.pause();
+      FISH_PREVIEW_AUDIO = null;
+    }
+    if (FISH_PREVIEW_URL) {
+      URL.revokeObjectURL(FISH_PREVIEW_URL);
+      FISH_PREVIEW_URL = null;
+    }
+    if (FISH_PREVIEW_BTN) {
+      FISH_PREVIEW_BTN.textContent = '▶';
+      FISH_PREVIEW_BTN.classList.remove('on');
+      FISH_PREVIEW_BTN = null;
+    }
+  }
+  window.__stopFishPreview = stopFishPreview;
+
+  async function playFishPreview(btn, refId) {
+    if (FISH_PREVIEW_BTN === btn && FISH_PREVIEW_AUDIO) {
+      stopFishPreview();
+      return;
+    }
+    stopFishPreview();
+    FISH_PREVIEW_BTN = btn;
+    btn.textContent = '…';
+    btn.classList.add('on');
+    try {
+      const res = await fetch('/api/admin/tts/fish-demo?refId=' + encodeURIComponent(refId || ''),
+        { credentials: 'same-origin' });
+      if (!res.ok) {
+        const data = await res.json().catch(function () { return null; });
+        throw new Error((data && data.message) || ('试听失败（HTTP ' + res.status + '）'));
+      }
+      const blob = await res.blob();
+      if (FISH_PREVIEW_BTN !== btn) return; // 已经切到别的音色
+      FISH_PREVIEW_URL = URL.createObjectURL(blob);
+      FISH_PREVIEW_AUDIO = new Audio(FISH_PREVIEW_URL);
+      FISH_PREVIEW_AUDIO.addEventListener('ended', stopFishPreview);
+      FISH_PREVIEW_AUDIO.addEventListener('error', function () {
+        stopFishPreview();
+        toast('试听播放失败，请重试', 'err');
+      });
+      await FISH_PREVIEW_AUDIO.play();
+      btn.textContent = '⏸';
+    } catch (e) {
+      if (FISH_PREVIEW_BTN === btn) stopFishPreview();
+      toast(e.message, 'err');
+    }
+  }
 
   function field(label, inner, hint) {
     return '<div class="field"><label>' + label + '</label>' + inner +
@@ -242,6 +299,8 @@
       '<select class="select" id="admStatus" style="width:130px"><option value="">全部状态</option>' +
       '<option value="online">已上线</option><option value="offline">已下线</option>' +
       '<option value="maintenance">维护中</option></select>' +
+      '<select class="select" id="admPay" style="width:118px"><option value="">全部计费</option>' +
+      '<option value="free">免费</option><option value="paid">收费</option></select>' +
       '<select class="select" id="admCat" style="width:150px"><option value="">全部分类</option>' +
       CATS.map(function (c) { return '<option value="' + esc(c.slug) + '">' + esc(c.name) + '</option>'; }).join('') +
       '</select>' +
@@ -259,11 +318,12 @@
     renderIfaceRows();
     $('#admSearch').addEventListener('input', renderIfaceRows);
     $('#admStatus').addEventListener('change', renderIfaceRows);
+    $('#admPay').addEventListener('change', renderIfaceRows);
     $('#admCat').addEventListener('change', renderIfaceRows);
     const syncBtn = $('#admSync');
     if (syncBtn) {
       syncBtn.addEventListener('click', async function () {
-        if (!window.confirm('将从上游接口市场拉取接口清单，同名接口的内容与上下线状态会被覆盖；上游已收费的能力会自动开启本地计费。继续？')) return;
+        if (!window.confirm('将从上游接口市场拉取接口清单，同名接口的内容会更新。新接口会标记为「新接入 / 未适配」；上游已收费的接口会自动下线。继续？')) return;
         syncBtn.disabled = true;
         syncBtn.innerHTML = '<span class="spinner"></span> 同步中';
         try {
@@ -291,12 +351,15 @@
   function filteredIfaces() {
     const q = ($('#admSearch') ? $('#admSearch').value : '').trim().toLowerCase();
     const st = $('#admStatus') ? $('#admStatus').value : '';
+    const pay = $('#admPay') ? $('#admPay').value : '';
     const cat = $('#admCat') ? $('#admCat').value : '';
     return IFACES.filter(function (x) {
       if (st && x.status !== st) return false;
+      if (pay && (x.pricingMode === 'paid') !== (pay === 'paid')) return false;
       if (cat && x.category !== cat) return false;
       if (q) {
-        const hay = (x.name + ' ' + x.slug + ' ' + x.path + ' ' + (x.tags || []).join(' ')).toLowerCase();
+        const hay = (x.name + ' ' + x.slug + ' ' + x.path + ' ' + (x.tags || []).join(' ') +
+          (x.isNew ? ' 新接口' : '') + (x.adapted ? '' : ' 未适配')).toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -319,8 +382,11 @@
         : it.upstreamPricing === 'free' ? '免费' : '未同步';
       const upColor = it.upstreamPricing === 'paid' ? 'var(--amber)'
         : it.upstreamPricing === 'free' ? 'var(--green)' : 'var(--text-3)';
+      const flags = (it.isNew ? '<span class="tag tag-accent" style="height:18px;font-size:10px;margin-right:5px">新接口</span>' : '') +
+        (!it.adapted ? '<span class="tag tag-warn" style="height:18px;font-size:10px">未适配</span>' : '');
       return '<tr data-id="' + it.id + '">' +
-        '<td><div style="font-size:13.5px;color:var(--text);font-weight:500">' + esc(it.name) + '</div>' +
+        '<td><div style="display:flex;align-items:center;gap:5px;font-size:13.5px;color:var(--text);font-weight:500">' +
+        esc(it.name) + flags + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-3)">' + esc(it.slug) + '</div></td>' +
         '<td style="font-size:12.5px">' + esc(catName(it.category)) + '</td>' +
         '<td><div class="mono" style="font-size:11px;color:var(--text-2)"><span style="color:var(--accent)">' +
@@ -335,6 +401,8 @@
         '<td><label class="switch"><input type="checkbox" data-t="login"' + (it.requiresLogin ? ' checked' : '') + '><i></i></label></td>' +
         '<td><label class="switch"><input type="checkbox" data-t="online"' + (it.status === 'online' ? ' checked' : '') + '><i></i></label></td>' +
         '<td><div class="tbl-actions">' +
+        '<button class="iconbtn" data-act="adapt" title="' + (it.adapted ? '标记为未适配' : '标记为已适配') + '">' +
+        icon(it.adapted ? 'x' : 'check', 12) + '</button>' +
         '<button class="iconbtn" data-act="edit" title="编辑">' + icon('edit', 12) + '</button>' +
         '<button class="iconbtn" data-act="view" title="查看文档">' + icon('link', 12) + '</button>' +
         '<button class="iconbtn danger" data-act="del" title="删除">' + icon('trash', 12) + '</button>' +
@@ -382,6 +450,15 @@
       const it = IFACES.find(function (x) { return x.id === id; });
       const act = b.getAttribute('data-act');
       if (act === 'edit') openIfaceEditor(it);
+      else if (act === 'adapt') {
+        try {
+          const res = await api.patch('/api/admin/interfaces/' + id, { adapted: !it.adapted });
+          const idx = IFACES.findIndex(function (x) { return x.id === id; });
+          if (idx >= 0) IFACES[idx] = res.interface;
+          renderIfaceRows();
+          toast(res.interface.adapted ? '已标记为适配完成' : '已标记为未适配', 'ok');
+        } catch (ex) { toast(ex.message, 'err'); }
+      }
       else if (act === 'view') window.open('/interface/' + encodeURIComponent(it.slug), '_blank');
       else if (act === 'del') {
         if (!confirm('确定删除接口「' + it.name + '」？此操作不可恢复。')) return;
@@ -621,6 +698,15 @@
       sw('showStats', s.showStats, '在首页展示累计调用量') +
       '</div></div>' +
 
+      '<div class="panel"><div class="panel-head"><h3>前台功能</h3></div><div class="panel-body">' +
+      '<div style="display:flex;flex-direction:column;gap:2px">' +
+      sw('capabilitiesEnabled', s.capabilitiesEnabled !== false, '开放「能力」目录与接口详情页') +
+      sw('authorsEnabled', s.authorsEnabled !== false, '开放「我的作者」抖音关注与作品分析') +
+      sw('ttsEnabled', !!(s.tts && s.tts.enabled), '开放「音色工坊」') +
+      '</div>' +
+      '<div class="panel-note">关闭后前台导航、页脚入口与对应页面会一起隐藏；直接访问页面返回 404。音色工坊的详细参数在「音色工坊」页单独配置。</div>' +
+      '</div></div>' +
+
       '<div class="panel"><div class="panel-head"><h3>访问控制</h3></div><div class="panel-body">' +
       '<div style="display:flex;flex-direction:column;gap:2px">' +
       sw('allowGuest', s.allowGuest, '允许未登录用户浏览接口目录') +
@@ -651,6 +737,19 @@
         '用于生成文档里的 base_url 与示例代码，留空自动取当前域名') + '</div>' +
       '</div>' +
       sw('gatewayEnabled', s.gatewayEnabled, '启用 /v1 网关转发（关闭后所有调用返回 503）') +
+      '<div style="border-top:1px solid var(--line);margin:18px 0 14px"></div>' +
+      sw('upstreamSyncEnabled', s.upstreamSyncEnabled !== false, '定时同步上游接口（发现新接口、收费变更自动处理）') +
+      '<div class="form-grid">' +
+      field('同步间隔（分钟）', num('upstreamSyncIntervalMin', s.upstreamSyncIntervalMin || 360),
+        '最短 15 分钟，最长 7 天；服务启动后约 90 秒进行第一次检查') +
+      '</div>' +
+      '<div class="panel-note" id="syncMeta">' +
+      (s.upstreamLastSyncAt
+        ? '最近同步：' + esc(new Date(s.upstreamLastSyncAt * 1000).toLocaleString('zh-CN')) + ' · ' + esc(s.upstreamLastSyncMessage || ('同步 ' + (s.upstreamLastSyncCount || 0) + ' 个接口'))
+        : '尚未执行过上游同步。') +
+      (s.upstreamLastSyncError ? '<br><span style="color:var(--red)">最近错误：' + esc(s.upstreamLastSyncError) + '</span>' : '') +
+      '</div>' +
+      '<div style="margin-top:12px"><button class="btn btn-ghost btn-sm" id="btnSyncNow" type="button">立即同步一次</button></div>' +
       '<div id="probeOut" style="margin-top:12px;font-size:12.5px;color:var(--text-3)"></div>' +
       '</div></div>' +
 
@@ -727,7 +826,7 @@
           const v = collect($('#adminContent'));
           v.adminIpAllow = (v.adminIpAllowRaw || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
           delete v.adminIpAllowRaw;
-          v.tts = s.tts;
+          v.tts = Object.assign({}, s.tts, { enabled: !!(s.tts && s.tts.enabled) });
           const r = await api.put('/api/admin/settings', v);
           SETTINGS = r.settings;
           await api.post('/api/admin/email-test', { to: to.trim() });
@@ -741,11 +840,36 @@
       });
     }
 
+    const syncNow = $('#btnSyncNow');
+    if (syncNow) {
+      syncNow.addEventListener('click', async function () {
+        syncNow.disabled = true;
+        syncNow.innerHTML = '<span class="spinner"></span> 同步中';
+        try {
+          const r = await api.post('/api/admin/sync', {});
+          const meta = $('#syncMeta');
+          if (meta) {
+            meta.innerHTML = '最近同步：' + esc(new Date((r.lastSyncAt || Math.floor(Date.now() / 1000)) * 1000).toLocaleString('zh-CN')) +
+              ' · ' + esc(r.lastMessage || ('同步 ' + r.synced + ' 个接口'));
+          }
+          const bits = [];
+          if ((r.newInterfaces || []).length) bits.push('新增 ' + r.newInterfaces.length + ' 个');
+          if ((r.offlined || []).length) bits.push('自动下线 ' + r.offlined.length + ' 个');
+          toast('同步完成：' + r.synced + ' 个接口' + (bits.length ? ' · ' + bits.join(' · ') : ''), 'ok', 5000);
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+        syncNow.disabled = false;
+        syncNow.textContent = '立即同步一次';
+      });
+    }
+
     $('#setSave').addEventListener('click', async function () {
       const v = collect($('#adminContent'));
       v.adminIpAllow = (v.adminIpAllowRaw || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
       delete v.adminIpAllowRaw;
-      v.tts = s.tts;
+      v.tts = Object.assign({}, s.tts, { enabled: !!v.ttsEnabled });
+      delete v.ttsEnabled;
       const btn = $('#setSave');
       btn.disabled = true;
       btn.innerHTML = '<span class="spinner"></span> 保存中';
@@ -815,12 +939,44 @@
       $('#adminContent').innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
       return;
     }
-    const t = cfgRes.settings.tts;
+    const t = cfgRes.settings.tts || {};
+    const f = t.fish || {};
+    const fishModels = (f.models || []).join('\n');
+    let presets = (f.presets || []).map(function (p) {
+      return { name: (p.name || '').trim(), refId: (p.refId || '').trim() };
+    }).filter(function (p) { return p.name; });
+    let presetDirty = false;
+
+    function keyTag(id, ok) {
+      return '<span class="tag ' + (ok ? 'tag-free' : 'tag-off') + '" id="' + id + '">' +
+        (ok ? '已配置 Key' : '未配置 Key') + '</span>';
+    }
 
     $('#adminContent').innerHTML =
-      '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start" class="tts-adm-grid">' +
-      '<div class="panel"><div class="panel-head"><h3>服务配置</h3></div><div class="panel-body">' +
+      '<div class="tts-adm-grid" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start">' +
+
+      // 基础配置
+      '<div class="panel"><div class="panel-head"><h3>基础配置</h3></div><div class="panel-body">' +
       sw('enabled', t.enabled, '启用音色工坊') +
+      '<div class="field"><label>默认供应商</label><select class="input" data-k="provider">' +
+      '<option value="mimo"' + (t.provider !== 'fish' ? ' selected' : '') + '>MiMo（小米）</option>' +
+      '<option value="fish"' + (t.provider === 'fish' ? ' selected' : '') + '>FishAudio</option>' +
+      '</select><div class="field-hint">前台默认进入的供应商；用户仍可在页面上切换</div></div>' +
+      sw('guestAllowed', t.guestAllowed, '允许游客（未登录）使用') +
+      '<div class="form-grid">' +
+      field('音频样本上限 (MB)', num('maxUploadMb', t.maxUploadMb)) +
+      field('视频文件上限 (MB)', num('maxVideoMb', t.maxVideoMb)) +
+      field('文本字数上限', num('maxChars', t.maxChars)) +
+      field('记录保留 (天)', num('keepRenderDays', t.keepRenderDays)) +
+      '</div>' +
+      '<div class="panel-note">上传的音频/视频会统一转成 24kHz 单声道 WAV、去首尾静音并截到 30 秒，以提高音色复刻相似度。视频抽取音轨依赖服务端安装 ffmpeg（Docker 镜像已内置）。</div>' +
+      '</div></div>' +
+
+      // MiMo
+      '<div class="panel"><div class="panel-head"><h3>MiMo（小米）</h3><span class="sp"></span>' +
+      keyTag('mimoKeyTag', !!t.apiKey) +
+      '</div><div class="panel-body">' +
+      sw('mimoEnabled', t.mimoEnabled, '启用 MiMo 供应商') +
       field('接口地址', input('baseUrl', t.baseUrl)) +
       field('API Key', input('apiKey', t.apiKey, 'sk-...'),
         '仅保存在服务端数据库中，任何前台接口都不会返回该值') +
@@ -829,46 +985,255 @@
       field('预置音色模型', input('presetModel', t.presetModel)) +
       '<div class="full">' + field('音色设计模型', input('designModel', t.designModel)) + '</div>' +
       field('默认预置音色', input('defaultVoice', t.defaultVoice)) +
-      field('样本大小上限 (MB)', num('maxUploadMb', t.maxUploadMb)) +
-      field('文本字数上限', num('maxChars', t.maxChars)) +
       field('请求超时 (秒)', num('timeoutSec', t.timeoutSec)) +
-      field('记录保留 (天)', num('keepRenderDays', t.keepRenderDays)) +
-      '</div>' +
-      sw('guestAllowed', t.guestAllowed, '允许游客（未登录）使用') +
-      '<button class="btn btn-primary btn-block" id="ttsSave">保存配置</button>' +
-      '<div style="margin-top:12px;padding:11px 13px;border:1px solid var(--line);border-radius:8px;font-size:11.5px;color:var(--text-3);line-height:1.7">' +
-      'Key 只用于服务端调用上游，前端仅能获知「是否已配置」。' +
-      '</div>' +
-      '<button class="btn btn-ghost btn-block" id="btnPreGenDemo" style="margin-top:10px">预生成参考音色试听（19 个）</button>' +
-      '<div id="pregenOut" style="margin-top:10px;font-size:12px;color:var(--text-3);line-height:1.7"></div>' +
-      '</div></div>' +
+      '</div></div></div>' +
 
-      '<div class="panel"><div class="panel-head"><h3>全部音色样本</h3><span class="sp"></span>' +
+      // FishAudio：整行展示，左配置右预置，避免列表被挤在窄栏里
+      '<div class="panel" style="grid-column:1/-1"><div class="panel-head"><h3>FishAudio</h3><span class="sp"></span>' +
+      keyTag('fishKeyTag', !!f.apiKey) +
+      '</div><div class="panel-body"><div class="fish-adm-cols">' +
+
+      '<div>' +
+      sw('fish.enabled', !!f.enabled, '启用 FishAudio 供应商') +
+      field('接口地址', input('fish.baseUrl', f.baseUrl || 'https://api.fish.audio')) +
+      field('API Key', input('fish.apiKey', f.apiKey, 'fish-...'),
+        '与 MiMo 独立配置；关闭供应商后前台不再显示该分组') +
+      field('可用模型（每行一个）', ta('fish.modelsRaw', fishModels, 's3-pro\ns3-pro-free\ns2.1-pro\ns2-pro', 4),
+        '前台下拉框展示的模型；只有列表内的值会被接受') +
+      field('默认模型', input('fish.defaultModel', f.defaultModel),
+        '预置音色试听与前台合成都默认使用这个模型') +
+      '</div>' +
+
+      '<div class="fish-presets">' +
+      '<div class="fish-presets-head"><h4>预置音色</h4><span class="tag" id="fishPresetCount">0</span>' +
+      '<span class="fish-preset-dirty hidden" id="fishPresetDirty">有未保存的更改</span><span class="sp"></span>' +
+      '<button class="btn btn-ghost btn-xs" id="btnFishBrowse" type="button">浏览公共音色库</button></div>' +
+      '<div class="field-hint" style="margin-bottom:9px">这里的音色会出现在前台「FishAudio 预置音色」分组。点击 ▶ 直接用默认模型试听，不写入合成记录。</div>' +
+      '<div class="fish-preset-list" id="fishPresetList"></div>' +
+      '<details class="fish-manual"><summary>手动添加音色 ID</summary>' +
+      '<div class="fish-manual-grid">' +
+      '<input class="input" id="fishManualName" placeholder="显示名称" maxlength="40">' +
+      '<input class="input mono" id="fishManualId" placeholder="FishAudio 模型 ID">' +
+      '<button class="btn btn-ghost btn-sm" id="btnFishManualAdd" type="button">添加</button>' +
+      '</div><div class="field-hint" style="margin-top:6px">ID 留空表示使用 FishAudio 默认音色。</div></details>' +
+      '</div>' +
+
+      '</div></div></div>' +
+
+      // 样本
+      '<div class="panel" style="grid-column:1/-1"><div class="panel-head"><h3>全部音色样本</h3><span class="sp"></span>' +
       '<span class="hint">' + voiceRes.total + ' 个 · ' + bytes(voiceRes.voiceBytes) + '</span></div>' +
-      '<div style="max-height:520px;overflow:auto">' +
+      '<div class="panel-note" style="margin:0 0 10px">在这里点「发布」即可把音色加入全站公共音色目录，点「取消发布」将其移除。克隆音色和文字设计音色需先在前台音色工坊保存；没有音频样本的音色不能发布。</div>' +
+      '<div style="max-height:300px;overflow:auto">' +
       (voiceRes.voices.length
-        ? '<table class="tbl"><thead><tr><th>名称</th><th style="width:80px">时长</th>' +
-          '<th style="width:80px">大小</th><th style="width:70px">来源</th><th style="width:50px"></th></tr></thead><tbody>' +
+        ? '<table class="tbl" id="voiceAdminTable"><thead><tr><th>名称</th><th style="width:80px">时长</th>' +
+          '<th style="width:80px">大小</th><th style="width:70px">来源</th><th style="width:92px">官方发布</th><th style="width:90px">Fish 模型</th><th style="width:50px"></th></tr></thead><tbody>' +
           voiceRes.voices.map(function (v) {
-            return '<tr data-vid="' + v.id + '"><td style="color:var(--text)">' + esc(v.name) + '</td>' +
+            const src = v.source === 'record' ? '录音' : v.source === 'design' ? '文字设计' : '上传';
+            return '<tr data-vid="' + v.id + '"><td style="color:var(--text)">' + esc(v.name) +
+              (v.published ? ' <span class="tag tag-official" style="height:18px;font-size:10px">官方发布</span>' : '') + '</td>' +
               '<td class="mono" style="font-size:11.5px">' + (v.durationMs ? window.UI.dur(v.durationMs) : '—') + '</td>' +
               '<td class="mono" style="font-size:11.5px;color:var(--text-3)">' + bytes(v.size) + '</td>' +
-              '<td style="font-size:11.5px">' + (v.source === 'record' ? '录音' : '上传') + '</td>' +
-              '<td><a class="iconbtn" href="/api/tts/voices/' + v.id + '/audio" target="_blank">' + icon('play', 11) + '</a></td></tr>';
+              '<td style="font-size:11.5px">' + src + '</td>' +
+              '<td><button class="tag ' + (v.published ? 'tag-accent' : 'tag-off') + '" data-vpub="' + v.id +
+              '" data-on="' + (v.published ? '1' : '0') + '" style="cursor:pointer">' +
+              (v.published ? '取消发布' : '发布') + '</button></td>' +
+              '<td style="font-size:11px;color:var(--text-3)">' + (v.fishModelId ? '已创建' : '—') + '</td>' +
+              '<td><a class="iconbtn" href="/api/tts/voices/' + v.id + '/audio" target="_blank" rel="noopener">' + icon('play', 11) + '</a></td></tr>';
           }).join('') + '</tbody></table>'
         : '<div class="empty" style="border:0">暂无样本</div>') +
-      '</div></div></div>';
+      '</div></div>' +
+
+      '</div>' +
+
+      // 保存条：始终贴在视口底部，编辑预置列表时不用回滚到页面末尾
+      '<div class="tts-savebar">' +
+      '<button class="btn btn-primary" id="ttsSave" type="button">保存配置</button>' +
+      '<button class="btn btn-ghost" id="btnPreGenDemo" type="button">预生成参考音色试听</button>' +
+      '<span id="pregenOut" style="font-size:12px;color:var(--text-3);line-height:1.7"></span>' +
+      '<span style="flex:1"></span>' +
+      '<span class="field-hint">试听只合成短句，不会写入「合成记录」</span>' +
+      '</div>';
+
+    function markPresetDirty() {
+      presetDirty = true;
+      const d = $('#fishPresetDirty');
+      if (d) d.classList.remove('hidden');
+    }
+
+    function renderPresets() {
+      const list = $('#fishPresetList');
+      if (!list) return;
+      let html = '<div class="fish-preset-row is-default">' +
+        '<button class="ref-play" data-pv="__default" type="button" title="试听默认音色">▶</button>' +
+        '<div class="fp-main"><div class="fp-name">默认音色 <span class="tag tag-accent">内置</span></div>' +
+        '<div class="fp-id">无需音色 ID，由 FishAudio 自动选择</div></div></div>';
+      presets.forEach(function (p, i) {
+        html += '<div class="fish-preset-row" data-i="' + i + '">' +
+          '<button class="ref-play" data-pv="' + esc(p.refId) + '" type="button" title="试听">▶</button>' +
+          '<div class="fp-main"><div class="fp-name">' + esc(p.name) +
+          (p.refId ? '' : ' <span class="tag">默认音色</span>') + '</div>' +
+          '<div class="fp-id">' + (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</div></div>' +
+          '<span class="fp-ops">' +
+          '<button class="iconbtn" data-pedit="' + i + '" type="button" title="重命名">' + icon('edit', 12) + '</button>' +
+          '<button class="iconbtn danger" data-pdel="' + i + '" type="button" title="移除">' + icon('trash', 12) + '</button>' +
+          '</span></div>';
+      });
+      if (!presets.length) {
+        html += '<div class="fish-presets-empty">还没有自定义预置音色。<br>从公共音色库挑选，或手动填写模型 ID。</div>';
+      }
+      list.innerHTML = html;
+      const count = $('#fishPresetCount');
+      if (count) count.textContent = (presets.length + 1) + ' 个';
+    }
+
+    renderPresets();
+
+    // 预置列表：试听、重命名、移除
+    const presetList = $('#fishPresetList');
+    presetList.addEventListener('click', function (e) {
+      const play = e.target.closest('[data-pv]');
+      if (play) {
+        const ref = play.getAttribute('data-pv');
+        playFishPreview(play, ref === '__default' ? '' : ref);
+        return;
+      }
+      const edit = e.target.closest('[data-pedit]');
+      if (edit) {
+        const i = Number(edit.getAttribute('data-pedit'));
+        const p = presets[i];
+        if (!p) return;
+        const name = prompt('修改显示名称', p.name);
+        if (!name || !name.trim()) return;
+        p.name = name.trim().slice(0, 40);
+        stopFishPreview();
+        renderPresets();
+        markPresetDirty();
+        return;
+      }
+      const del = e.target.closest('[data-pdel]');
+      if (del) {
+        const i = Number(del.getAttribute('data-pdel'));
+        if (!presets[i]) return;
+        presets.splice(i, 1);
+        stopFishPreview();
+        renderPresets();
+        markPresetDirty();
+      }
+    });
+
+    // 手动添加：适合已经知道模型 ID 的情况
+    const manualBtn = $('#btnFishManualAdd');
+    if (manualBtn) {
+      manualBtn.addEventListener('click', function () {
+        const name = $('#fishManualName').value.trim();
+        const refId = $('#fishManualId').value.trim();
+        if (!name) { toast('请填写显示名称', 'err'); return; }
+        if (refId && presets.some(function (p) { return p.refId === refId; })) {
+          toast('这个音色 ID 已经在列表里了');
+          return;
+        }
+        presets.push({ name: name.slice(0, 40), refId: refId });
+        $('#fishManualName').value = '';
+        $('#fishManualId').value = '';
+        renderPresets();
+        markPresetDirty();
+        toast('已加入预置音色，记得保存配置', 'ok');
+      });
+    }
+
+    // 全部音色样本：管理员发布/取消发布公共音色
+    const voiceAdminTable = $('#voiceAdminTable');
+    if (voiceAdminTable) {
+      voiceAdminTable.addEventListener('click', async function (e) {
+        const btn = e.target.closest('[data-vpub]');
+        if (!btn) return;
+        const id = Number(btn.getAttribute('data-vpub'));
+        const next = btn.getAttribute('data-on') !== '1';
+        btn.disabled = true;
+        try {
+          const r = await api.patch('/api/admin/voices/' + id, { published: next });
+          const v = voiceRes.voices.find(function (x) { return x.id === id; });
+          if (v) v.published = next;
+          btn.setAttribute('data-on', next ? '1' : '0');
+          btn.className = 'tag ' + (next ? 'tag-accent' : 'tag-off');
+          btn.textContent = next ? '取消发布' : '发布';
+          btn.style.cursor = 'pointer';
+          toast(next ? '已发布到全站音色目录' : '已取消发布', 'ok');
+        } catch (ex) {
+          toast(ex.message, 'err');
+        }
+        btn.disabled = false;
+      });
+    }
+
+    // 从表单构建完整 tts 配置（预置音色来自结构化列表）
+    function collectTTS() {
+      const v = collect($('#adminContent'));
+      const fishRaw = v.fish || {};
+      const models = String(fishRaw.modelsRaw || '').split('\n')
+        .map(function (x) { return x.trim(); })
+        .filter(function (x, i, arr) { return x && arr.indexOf(x) === i; });
+      return Object.assign({}, t, {
+        enabled: !!v.enabled,
+        provider: v.provider || 'mimo',
+        mimoEnabled: !!v.mimoEnabled,
+        guestAllowed: !!v.guestAllowed,
+        maxUploadMb: v.maxUploadMb,
+        maxVideoMb: v.maxVideoMb,
+        maxChars: v.maxChars,
+        keepRenderDays: v.keepRenderDays,
+        baseUrl: v.baseUrl,
+        apiKey: v.apiKey,
+        model: v.model,
+        presetModel: v.presetModel,
+        designModel: v.designModel,
+        defaultVoice: v.defaultVoice,
+        timeoutSec: v.timeoutSec,
+        fish: Object.assign({}, f, {
+          enabled: !!fishRaw.enabled,
+          baseUrl: fishRaw.baseUrl || '',
+          apiKey: fishRaw.apiKey || '',
+          models: models,
+          defaultModel: fishRaw.defaultModel || '',
+          presets: presets.map(function (p) {
+            return { name: p.name, refId: p.refId };
+          })
+        })
+      });
+    }
+
+    async function saveTTS() {
+      const s = cfgRes.settings;
+      s.tts = collectTTS();
+      const r = await api.put('/api/admin/settings', s);
+      SETTINGS = r.settings;
+      cfgRes.settings = r.settings;
+      presetDirty = false;
+      const dirty = $('#fishPresetDirty');
+      if (dirty) dirty.classList.add('hidden');
+
+      const nt = r.settings.tts || {};
+      const nf = nt.fish || {};
+      const mt = $('#mimoKeyTag');
+      if (mt) {
+        mt.className = 'tag ' + (nt.apiKey ? 'tag-free' : 'tag-off');
+        mt.textContent = nt.apiKey ? '已配置 Key' : '未配置 Key';
+      }
+      const ft = $('#fishKeyTag');
+      if (ft) {
+        ft.className = 'tag ' + (nf.apiKey ? 'tag-free' : 'tag-off');
+        ft.textContent = nf.apiKey ? '已配置 Key' : '未配置 Key';
+      }
+      return r.settings;
+    }
 
     $('#ttsSave').addEventListener('click', async function () {
-      const v = collect($('#adminContent'));
-      const s = cfgRes.settings;
-      s.tts = Object.assign({}, t, v);
       const btn = $('#ttsSave');
       btn.disabled = true;
       btn.innerHTML = '<span class="spinner"></span> 保存中';
       try {
-        const r = await api.put('/api/admin/settings', s);
-        SETTINGS = r.settings;
+        await saveTTS();
         toast('音色工坊配置已保存', 'ok');
       } catch (e) { toast(e.message, 'err'); }
       btn.disabled = false;
@@ -880,26 +1245,30 @@
     if (pregBtn) {
       pregBtn.addEventListener('click', async function () {
         const out = $('#pregenOut');
-        const v = collect($('#adminContent'));
-        const s0 = cfgRes.settings;
-        s0.tts = Object.assign({}, t, v);
-        try { await api.put('/api/admin/settings', s0); } catch (e) {
+        try { await saveTTS(); } catch (e) {
           out.innerHTML = '<span style="color:var(--red)">保存配置失败：' + esc(e.message) + '</span>';
           return;
         }
-        let list;
-        try { list = (await api.get('/api/tts/ref-voices')).items || []; }
+        let data;
+        try { data = await api.get('/api/tts/ref-voices'); }
         catch (e) {
           out.innerHTML = '<span style="color:var(--red)">读取目录失败：' + esc(e.message) + '</span>';
           return;
         }
+        const tasks = [];
+        if (data.mimo && data.mimo.enabled) {
+          (data.mimo.items || []).forEach(function (x) { tasks.push(x); });
+        }
+        if (data.fish && data.fish.enabled) {
+          (data.fish.items || []).forEach(function (x) { tasks.push(x); });
+        }
         pregBtn.disabled = true;
-        const todo = list.filter(function (x) { return !x.demo; });
-        const already = list.length - todo.length;
+        const todo = tasks.filter(function (x) { return !x.demo; });
+        const already = tasks.length - todo.length;
         let ok = 0, fail = 0;
         for (let i = 0; i < todo.length; i++) {
           out.innerHTML = '生成中 ' + (i + 1) + ' / ' + todo.length + '：' + esc(todo[i].name) +
-            ' <span class="spinner"></span><br>已完成 ' + (already + ok) + ' · 失败 ' + fail + ' · 共 ' + list.length;
+            ' <span class="spinner"></span><br>已完成 ' + (already + ok) + ' · 失败 ' + fail + ' · 共 ' + tasks.length;
           try {
             const resp = await fetch('/api/tts/ref-voices/' + encodeURIComponent(todo[i].key) + '/demo',
               { credentials: 'same-origin' });
@@ -910,9 +1279,113 @@
         out.innerHTML = fail
           ? '<span style="color:var(--amber)">完成：新生成 ' + ok + ' 个，失败 ' + fail +
             ' 个（未生成的可能是 Key 未配置或上游限流，可稍后重试）</span>'
-          : '<span style="color:var(--green)">全部就绪：' + list.length + ' 个试听音频已生成完毕，前台可直接播放。</span>';
+          : '<span style="color:var(--green)">全部就绪：' + tasks.length +
+            ' 个试听音频已生成完毕，前台可直接播放。</span>';
         pregBtn.disabled = false;
       });
+    }
+
+    // 浏览 FishAudio 公共音色库：试听 + 已添加状态 + 一键加入预置
+    const browseBtn = $('#btnFishBrowse');
+    if (browseBtn) {
+      browseBtn.addEventListener('click', async function () {
+        const btn = browseBtn;
+        btn.disabled = true;
+        try { await saveTTS(); } catch (e) {
+          toast(e.message, 'err');
+          btn.disabled = false;
+          return;
+        }
+        btn.disabled = false;
+        openFishBrowser('');
+      });
+    }
+
+    async function openFishBrowser(query) {
+      const root = modal('FishAudio 公共音色库',
+        '<div class="fish-browse-hint">点击 ▶ 试听；「加入」只改当前预置列表，关闭弹层后记得点「保存配置」。打开本窗口时会先保存一次当前配置。</div>' +
+        '<div class="selbar" style="margin-bottom:12px">' +
+        '<input class="input" id="fishQ" style="flex:1" placeholder="按名称搜索，留空看热门音色" value="' + esc(query || '') + '">' +
+        '<button class="btn btn-ghost btn-sm" id="fishSearchBtn" type="button">搜索</button></div>' +
+        '<div id="fishList" style="max-height:52vh;overflow:auto"><span class="spinner"></span></div>',
+        '<button class="btn btn-ghost" onclick="__closeModal()">关闭</button>');
+
+      let browseItems = [];
+
+      async function load(q) {
+        const list = root.querySelector('#fishList');
+        list.innerHTML = '<span class="spinner"></span> 正在拉取公共音色…';
+        let res;
+        try {
+          res = await api.get('/api/admin/tts/fish-voices?q=' + encodeURIComponent(q || ''));
+        } catch (e) {
+          list.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+          return;
+        }
+        browseItems = res.items || [];
+        if (!browseItems.length) {
+          list.innerHTML = '<div class="empty">没有找到音色，换个关键词试试</div>';
+          return;
+        }
+        const addedCount = browseItems.filter(function (v) {
+          return presets.some(function (p) { return p.refId && p.refId === v.id; });
+        }).length;
+        list.innerHTML = '<div class="field-hint" id="fishBrowseCount" style="margin-bottom:8px">共 ' + browseItems.length +
+          ' 条 · 本页已添加 ' + addedCount + ' 条</div>' +
+          browseItems.map(function (v, i) {
+            const added = presets.some(function (p) { return p.refId && p.refId === v.id; });
+            const langs = v.languages && v.languages.length ? v.languages.join('/') : '未标注';
+            const desc = v.description || v.author || '';
+            return '<div class="fish-voice-row' + (added ? ' added' : '') + '">' +
+              '<button class="ref-play" data-browse-play="' + i + '" type="button" title="试听">▶</button>' +
+              '<div class="fv-main"><div class="fv-title">' + esc(v.title) +
+              ' <span class="tag" style="font-size:10px">' + esc(langs) + '</span></div>' +
+              '<div class="fv-desc">' + esc(desc) + '</div></div>' +
+              (added
+                ? '<button class="btn btn-ghost btn-xs" type="button" disabled>已添加</button>'
+                : '<button class="btn btn-ghost btn-xs" data-fish-add="' + i + '" type="button">加入</button>') +
+              '</div>';
+          }).join('');
+      }
+
+      root.querySelector('#fishSearchBtn').addEventListener('click', function () {
+        load(root.querySelector('#fishQ').value.trim());
+      });
+      root.querySelector('#fishQ').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') load(root.querySelector('#fishQ').value.trim());
+      });
+      root.querySelector('#fishList').addEventListener('click', function (e) {
+        const play = e.target.closest('[data-browse-play]');
+        if (play) {
+          const item = browseItems[Number(play.getAttribute('data-browse-play'))];
+          if (item) playFishPreview(play, item.id);
+          return;
+        }
+        const add = e.target.closest('[data-fish-add]');
+        if (!add) return;
+        const item = browseItems[Number(add.getAttribute('data-fish-add'))];
+        if (!item) return;
+        if (presets.some(function (p) { return p.refId === item.id; })) {
+          toast('这个音色已经在预置列表里了');
+          return;
+        }
+        presets.push({ name: item.title.replace(/\|/g, ' ').trim().slice(0, 40), refId: item.id });
+        renderPresets();
+        markPresetDirty();
+        add.disabled = true;
+        add.textContent = '已添加';
+        const row = add.closest('.fish-voice-row');
+        if (row) row.classList.add('added');
+        const countEl = root.querySelector('#fishBrowseCount');
+        if (countEl) {
+          const n = browseItems.filter(function (v) {
+            return presets.some(function (p) { return p.refId && p.refId === v.id; });
+          }).length;
+          countEl.textContent = '共 ' + browseItems.length + ' 条 · 本页已添加 ' + n + ' 条';
+        }
+        toast('已加入预置音色，关闭弹层后记得保存配置', 'ok');
+      });
+      load(query || '');
     }
   }
 
