@@ -494,7 +494,7 @@
       name: '', slug: '', category: CATS.length ? CATS[0].slug : 'chat', method: 'POST',
       path: '/v1/', summary: '', description: '', params: [], bodyExample: '', responseExample: '',
       pricingMode: 'free', price: 0, priceUnit: '次', freeQuota: 0, requiresLogin: false,
-      status: 'online', latencyMs: 0, popularity: 0, tags: [], sort: 0
+      status: 'online', latencyMs: 0, popularity: 0, tags: [], sort: 0, isLocal: true
     };
 
     const body =
@@ -538,6 +538,7 @@
       '</div>' +
       '<div style="display:flex;gap:28px;flex-wrap:wrap;margin-bottom:8px">' +
       '<label class="switchline"><input type="checkbox" data-k="requiresLogin"' + (d.requiresLogin ? ' checked' : '') + '> 需要登录才能调用</label>' +
+      '<label class="switchline"><input type="checkbox" data-k="isLocal"' + (d.isLocal ? ' checked' : '') + '> 本地能力（不参与上游同步，不会因上游下架而离线）</label>' +
       '<label class="switchline">状态：<select class="select" data-k="status" style="width:110px;height:30px">' +
       '<option value="online"' + (d.status === 'online' ? ' selected' : '') + '>已上线</option>' +
       '<option value="offline"' + (d.status === 'offline' ? ' selected' : '') + '>已下线</option>' +
@@ -588,7 +589,7 @@
         params: params, bodyExample: v.bodyExample, responseExample: v.responseExample,
         pricingMode: v.pricingMode, price: v.price, priceUnit: v.priceUnit,
         freeQuota: v.freeQuota, requiresLogin: v.requiresLogin, status: v.status,
-        latencyMs: v.latencyMs, sort: v.sort,
+        isLocal: !!v.isLocal, latencyMs: v.latencyMs, sort: v.sort,
         tags: (v.tagsRaw || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean)
       };
 
@@ -738,7 +739,7 @@
       '</div>' +
       sw('gatewayEnabled', s.gatewayEnabled, '启用 /v1 网关转发（关闭后所有调用返回 503）') +
       '<div style="border-top:1px solid var(--line);margin:18px 0 14px"></div>' +
-      sw('upstreamSyncEnabled', s.upstreamSyncEnabled !== false, '定时同步上游接口（发现新接口、收费变更自动处理）') +
+      sw('upstreamSyncEnabled', s.upstreamSyncEnabled !== false, '定时同步上游接口（发现新接口、收费变更、下架自动处理）') +
       '<div class="form-grid">' +
       field('同步间隔（分钟）', num('upstreamSyncIntervalMin', s.upstreamSyncIntervalMin || 360),
         '最短 15 分钟，最长 7 天；服务启动后约 90 秒进行第一次检查') +

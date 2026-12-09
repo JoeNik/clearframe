@@ -50,7 +50,8 @@ type Interface struct {
 	Sort              int       `json:"sort"`
 	FirstSeenAt       time.Time `json:"firstSeenAt"`
 	Adapted           bool      `json:"adapted"`     // 管理员确认已完成本站适配
-	AutoOffline       bool      `json:"autoOffline"` // 因上游转收费而自动下线
+	AutoOffline       bool      `json:"autoOffline"` // 因上游转收费或下架而自动下线
+	IsLocal           bool      `json:"isLocal"`     // 本站本地能力，不参与上游同步与下架处理
 	IsNew             bool      `json:"isNew"`       // 首次发现未满 14 天
 	CreatedAt         time.Time `json:"createdAt"`
 	UpdatedAt         time.Time `json:"updatedAt"`

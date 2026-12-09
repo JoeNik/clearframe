@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS interfaces (
   first_seen_at INTEGER NOT NULL DEFAULT 0,
   adapted INTEGER NOT NULL DEFAULT 1,
   auto_offline INTEGER NOT NULL DEFAULT 0,
+  is_local INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -310,6 +311,8 @@ func (s *Store) migrate() error {
 		{"interfaces", "adapted", "INTEGER NOT NULL DEFAULT 1"},
 		// 上游转收费自动下线标记；管理员手动重新上线时清除，避免反复被定时任务下线
 		{"interfaces", "auto_offline", "INTEGER NOT NULL DEFAULT 0"},
+		// 本站本地能力：不参与上游市场同步，也不会因上游清单缺失被自动下线
+		{"interfaces", "is_local", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		_, _ = s.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.def)
 	}

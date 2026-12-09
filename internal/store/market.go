@@ -231,12 +231,14 @@ func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
 	defer tx.Rollback()
 
 	warnings := []string{}
+	seen := map[string]bool{}
 	n := 0
 	for idx, it := range items {
 		code := strings.TrimSpace(it.APICode)
 		if code == "" {
 			continue
 		}
+		seen[code] = true
 		catSlug, _ := categoryOf(code)
 
 		// 参数
@@ -359,12 +361,16 @@ func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
 		// 以及修正旧版本把 billingEnabled=1 误判成收费后自动打开的本地计费。
 		var existMode, existUpMode, existStatus string
 		var existPrice, existUpPrice float64
-		var existAutoOffline int
+		var existAutoOffline, existLocal int
 		hasExist := false
-		if e := tx.QueryRow(`SELECT pricing_mode, price, upstream_pricing, upstream_price, status, auto_offline
+		if e := tx.QueryRow(`SELECT pricing_mode, price, upstream_pricing, upstream_price, status, auto_offline, is_local
 			FROM interfaces WHERE slug = ?`, code).Scan(&existMode, &existPrice, &existUpMode, &existUpPrice,
-			&existStatus, &existAutoOffline); e == nil {
+			&existStatus, &existAutoOffline, &existLocal); e == nil {
 			hasExist = true
+		}
+		// 本地能力不参与上游同步，也不因上游清单变化被改写。
+		if hasExist && existLocal != 0 {
+			continue
 		}
 		repairFree := hasExist && upPricing == "free" && existMode == "paid" &&
 			existPrice <= 0 && existUpMode == "paid" && existUpPrice <= 0
@@ -429,8 +435,8 @@ func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
 			upstream_method, summary, description, params, body_example, response_example,
 			pricing_mode, price, price_unit, upstream_pricing, upstream_price, upstream_price_unit,
 			free_quota, requires_login, status, latency_ms,
-			popularity, tags, sort, first_seen_at, adapted, auto_offline, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			popularity, tags, sort, first_seen_at, adapted, auto_offline, is_local, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(slug) DO UPDATE SET
 				name=excluded.name, category=excluded.category, method=excluded.method,
 				path=excluded.path, upstream_path=excluded.upstream_path,
@@ -456,12 +462,40 @@ func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
 			method, firstLine(it.Description, it.DocSummary), desc, string(paramsJSON),
 			bodyExample, respExample, upPricing, float64(it.Price), upUnit,
 			upPricing, float64(it.Price), upUnit, 0, 0, status, 0,
-			popularity, strings.Join(tags, ","), (idx+1)*10, now, 0, autoOffline, now, now)
+			popularity, strings.Join(tags, ","), (idx+1)*10, now, 0, autoOffline, 0, now, now)
 		if err != nil {
 			return res, fmt.Errorf("写入 %s 失败: %w", code, err)
 		}
 		n++
 	}
+
+	// 上游已下架的接口自动下线：只动非本地能力，已经手动下线的保持原状。
+	// auto_offline 置 1，后续上游重新上架且免费时会被同步逻辑自动恢复上线。
+	rows, err := tx.Query(`SELECT slug FROM interfaces WHERE is_local = 0 AND status != 'offline'`)
+	if err != nil {
+		return res, err
+	}
+	removed := []string{}
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			rows.Close()
+			return res, err
+		}
+		if !seen[slug] {
+			removed = append(removed, slug)
+		}
+	}
+	rows.Close()
+	for _, slug := range removed {
+		if _, err := tx.Exec(`UPDATE interfaces SET status = 'offline', auto_offline = 1, updated_at = ? WHERE slug = ?`,
+			now, slug); err != nil {
+			return res, err
+		}
+		res.Offlined = append(res.Offlined, slug)
+		warnings = append(warnings, fmt.Sprintf("%s: 上游已下架，接口已自动下线", slug))
+	}
+
 	if err := tx.Commit(); err != nil {
 		res.Synced = n
 		res.Warnings = warnings

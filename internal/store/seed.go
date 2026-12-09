@@ -266,6 +266,7 @@ func dyzzInterface() Interface {
 		PricingMode:     "free", Price: 0.0, PriceUnit: "次",
 		RequiresLogin: false, Status: "online", LatencyMs: 0, Popularity: 0,
 		Tags: []string{"数据分析", "批量"}, Sort: 105,
+		IsLocal: true,
 	}
 }
 
@@ -278,6 +279,10 @@ func (s *Store) seedLocalInterfaces() error {
 			return err
 		}
 		if n > 0 {
+			// 老库已有这条本地能力时，补上「不参与上游同步」标记。
+			if _, err := s.db.Exec(`UPDATE interfaces SET is_local = 1 WHERE slug = ?`, it.Slug); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := s.SaveInterface(it); err != nil {

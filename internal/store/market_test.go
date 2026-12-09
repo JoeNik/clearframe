@@ -39,6 +39,10 @@ func TestSyncFromMarketPricing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	// 同步测试使用假上游，先清掉内置快照，避免下架对账把种子接口算进来。
+	if _, err := s.db.Exec(`DELETE FROM interfaces`); err != nil {
+		t.Fatal(err)
+	}
 
 	// ---- 第一次同步：全部是新记录，本地计费由上游初始化；收费接口自动下线 ----
 	res, err := s.SyncFromMarket(srv.URL)
@@ -208,6 +212,9 @@ func TestSyncAutoOfflineOnUpstreamPaid(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if _, err := s.db.Exec(`DELETE FROM interfaces`); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := s.SyncFromMarket(srv.URL); err != nil {
 		t.Fatal(err)
@@ -266,5 +273,84 @@ func TestSyncAutoOfflineOnUpstreamPaid(t *testing.T) {
 	it, _ = s.GetInterface("tshift")
 	if it.Status != "online" || it.AutoOffline {
 		t.Fatalf("上游恢复免费后应保持上线: status=%s auto=%v", it.Status, it.AutoOffline)
+	}
+}
+
+// 上游下架：自动下线；本地能力保持在线；重新上架后自动恢复。
+func TestSyncAutoOfflineOnUpstreamRemoved(t *testing.T) {
+	var mu sync.Mutex
+	removed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gone := removed
+		mu.Unlock()
+		items := `{"apiCode":"tkeep","name":"保留接口","status":1,"price":0,"priceLabel":"免费","billingEnabled":0,"callCount":1}`
+		if !gone {
+			items += `,{"apiCode":"tgone","name":"会被下架的接口","status":1,"price":0,"priceLabel":"免费","billingEnabled":0,"callCount":2}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":0,"data":{"items":[`+items+`]}}`)
+	}))
+	defer srv.Close()
+
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.db.Exec(`DELETE FROM interfaces`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 本地能力不应被上游清单影响。
+	local, err := s.SaveInterface(Interface{
+		Slug: "tlocal", Name: "本地能力", Category: "data", Method: "GET",
+		Path: "/v1/tlocal", Status: "online", PricingMode: "free", IsLocal: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.SyncFromMarket(srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if it, _ := s.GetInterface("tgone"); it.Status != "online" || it.AutoOffline {
+		t.Fatalf("首次同步 tgone 应在线: status=%s auto=%v", it.Status, it.AutoOffline)
+	}
+
+	mu.Lock()
+	removed = true
+	mu.Unlock()
+	res, err := s.SyncFromMarket(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := s.GetInterface("tgone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.Status != "offline" || !it.AutoOffline {
+		t.Fatalf("上游下架后应自动下线: status=%s auto=%v", it.Status, it.AutoOffline)
+	}
+	if len(res.Offlined) != 1 || res.Offlined[0] != "tgone" {
+		t.Fatalf("offlined=%v, want [tgone]", res.Offlined)
+	}
+	if it, _ := s.GetInterface("tkeep"); it.Status != "online" {
+		t.Fatalf("仍在上游的接口应保持在线: status=%s", it.Status)
+	}
+	if it, _ := s.GetInterface(local.Slug); it.Status != "online" || !it.IsLocal {
+		t.Fatalf("本地能力不应被下线: status=%s local=%v", it.Status, it.IsLocal)
+	}
+
+	// 上游重新上架：自动恢复在线并清除标记。
+	mu.Lock()
+	removed = false
+	mu.Unlock()
+	if _, err := s.SyncFromMarket(srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	it, _ = s.GetInterface("tgone")
+	if it.Status != "online" || it.AutoOffline {
+		t.Fatalf("上游重新上架后应恢复在线: status=%s auto=%v", it.Status, it.AutoOffline)
 	}
 }

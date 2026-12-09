@@ -59,13 +59,13 @@ const ifaceCols = `id, slug, name, category, method, path, upstream_path, upstre
 	body_example, response_example, pricing_mode, price, price_unit, free_quota,
 	upstream_pricing, upstream_price, upstream_price_unit,
 	requires_login, status, latency_ms, popularity, tags, sort, created_at, updated_at,
-	first_seen_at, adapted, auto_offline`
+	first_seen_at, adapted, auto_offline, is_local`
 
 func scanIface(sc interface{ Scan(...any) error }) (Interface, error) {
 	var it Interface
 	var params, tags string
 	var created, updated, firstSeen int64
-	var requiresLogin, adapted, autoOffline int
+	var requiresLogin, adapted, autoOffline, isLocal int
 	err := sc.Scan(&it.ID, &it.Slug, &it.Name, &it.Category, &it.Method, &it.Path,
 		&it.UpstreamPath, &it.UpstreamMethod, &it.Summary,
 		&it.Description, &params, &it.BodyExample, &it.ResponseExample, &it.PricingMode,
@@ -73,13 +73,14 @@ func scanIface(sc interface{ Scan(...any) error }) (Interface, error) {
 		&it.UpstreamPricing, &it.UpstreamPrice, &it.UpstreamPriceUnit,
 		&requiresLogin, &it.Status, &it.LatencyMs,
 		&it.Popularity, &tags, &it.Sort, &created, &updated,
-		&firstSeen, &adapted, &autoOffline)
+		&firstSeen, &adapted, &autoOffline, &isLocal)
 	if err != nil {
 		return it, err
 	}
 	it.RequiresLogin = requiresLogin != 0
 	it.Adapted = adapted != 0
 	it.AutoOffline = autoOffline != 0
+	it.IsLocal = isLocal != 0
 	it.Params = []Param{}
 	_ = json.Unmarshal([]byte(params), &it.Params)
 	it.Tags = splitTags(tags)
@@ -189,11 +190,11 @@ func (s *Store) SaveInterface(it Interface) (Interface, error) {
 		_, err := s.db.Exec(`UPDATE interfaces SET slug=?, name=?, category=?, method=?, path=?,
 			upstream_path=?, upstream_method=?, summary=?, description=?, params=?, body_example=?, response_example=?, pricing_mode=?,
 			price=?, price_unit=?, free_quota=?, requires_login=?, status=?, latency_ms=?,
-			popularity=?, tags=?, sort=?, updated_at=? WHERE id=?`,
+			popularity=?, tags=?, sort=?, is_local=?, updated_at=? WHERE id=?`,
 			it.Slug, it.Name, it.Category, it.Method, it.Path, it.UpstreamPath, it.UpstreamMethod, it.Summary, it.Description,
 			string(params), it.BodyExample, it.ResponseExample, it.PricingMode, it.Price,
 			it.PriceUnit, it.FreeQuota, boolInt(it.RequiresLogin), it.Status, it.LatencyMs,
-			it.Popularity, strings.Join(it.Tags, ","), it.Sort, now, it.ID)
+			it.Popularity, strings.Join(it.Tags, ","), it.Sort, boolInt(it.IsLocal), now, it.ID)
 		if err != nil {
 			return it, err
 		}
@@ -201,13 +202,13 @@ func (s *Store) SaveInterface(it Interface) (Interface, error) {
 		res, err := s.db.Exec(`INSERT INTO interfaces(slug, name, category, method, path, upstream_path, upstream_method, summary,
 			description, params, body_example, response_example, pricing_mode, price, price_unit,
 			free_quota, requires_login, status, latency_ms, popularity, tags, sort,
-			first_seen_at, adapted, auto_offline, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			first_seen_at, adapted, auto_offline, is_local, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			it.Slug, it.Name, it.Category, it.Method, it.Path, it.UpstreamPath, it.UpstreamMethod, it.Summary, it.Description,
 			string(params), it.BodyExample, it.ResponseExample, it.PricingMode, it.Price,
 			it.PriceUnit, it.FreeQuota, boolInt(it.RequiresLogin), it.Status, it.LatencyMs,
 			it.Popularity, strings.Join(it.Tags, ","), it.Sort,
-			now, 1, 0, now, now)
+			now, 1, 0, boolInt(it.IsLocal), now, now)
 		if err != nil {
 			return it, err
 		}
@@ -303,8 +304,8 @@ func (s *Store) BulkReplaceInterfaces(list []Interface, wipe bool) (int, error) 
 		_, err := tx.Exec(`INSERT INTO interfaces(slug, name, category, method, path, upstream_path, upstream_method, summary,
 			description, params, body_example, response_example, pricing_mode, price, price_unit,
 			free_quota, requires_login, status, latency_ms, popularity, tags, sort,
-			first_seen_at, adapted, auto_offline, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			first_seen_at, adapted, auto_offline, is_local, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(slug) DO UPDATE SET name=excluded.name, category=excluded.category,
 			method=excluded.method, path=excluded.path, upstream_path=excluded.upstream_path,
 			upstream_method=excluded.upstream_method, summary=excluded.summary,
@@ -312,12 +313,12 @@ func (s *Store) BulkReplaceInterfaces(list []Interface, wipe bool) (int, error) 
 			response_example=excluded.response_example, pricing_mode=excluded.pricing_mode,
 			price=excluded.price, price_unit=excluded.price_unit, free_quota=excluded.free_quota,
 			requires_login=excluded.requires_login, status=excluded.status, latency_ms=excluded.latency_ms,
-			tags=excluded.tags, sort=excluded.sort, updated_at=excluded.updated_at`,
+			tags=excluded.tags, sort=excluded.sort, is_local=excluded.is_local, updated_at=excluded.updated_at`,
 			it.Slug, it.Name, it.Category, it.Method, it.Path, it.UpstreamPath, it.UpstreamMethod, it.Summary, it.Description,
 			string(params), it.BodyExample, it.ResponseExample, it.PricingMode, it.Price,
 			it.PriceUnit, it.FreeQuota, boolInt(it.RequiresLogin), it.Status, it.LatencyMs,
 			it.Popularity, strings.Join(it.Tags, ","), it.Sort,
-			now, 1, 0, now, now)
+			now, 1, 0, boolInt(it.IsLocal), now, now)
 		if err != nil {
 			return n, err
 		}
