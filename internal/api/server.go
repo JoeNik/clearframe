@@ -55,7 +55,7 @@ func New(st *store.Store, assets embed.FS) *Server {
 
 // Handler 返回根 handler
 func (s *Server) Handler() http.Handler {
-	return s.recoverMW(s.securityMW(s.accessLogMW(s.limitMW(s.mux))))
+	return s.recoverMW(s.securityMW(s.accessLogMW(s.blockMW(s.limitMW(s.mux)))))
 }
 
 func (s *Server) routes() {
@@ -171,6 +171,13 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/admin/users/{id}", adm(s.handleAdminUpdateUser))
 	m.HandleFunc("DELETE /api/admin/users/{id}", adm(s.handleAdminDeleteUser))
 	m.HandleFunc("GET /api/admin/logs", adm(s.handleAdminLogs))
+	m.HandleFunc("GET /api/admin/activity", adm(s.handleAdminActivity))
+	m.HandleFunc("GET /api/admin/assets", adm(s.handleAdminAssets))
+	m.HandleFunc("GET /api/admin/assets/audio", adm(s.handleAdminAssetAudio))
+	m.HandleFunc("POST /api/admin/assets/delete", adm(s.handleAdminAssetsDelete))
+	m.HandleFunc("GET /api/admin/blocklist", adm(s.handleAdminBlocklist))
+	m.HandleFunc("POST /api/admin/blocklist", adm(s.handleAdminBlockAdd))
+	m.HandleFunc("DELETE /api/admin/blocklist/{id}", adm(s.handleAdminBlockDelete))
 	m.HandleFunc("GET /api/admin/export", adm(s.handleAdminExport))
 	m.HandleFunc("POST /api/admin/import", adm(s.handleAdminImport))
 	m.HandleFunc("GET /api/admin/voices", adm(s.handleAdminVoices))

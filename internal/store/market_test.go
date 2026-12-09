@@ -276,8 +276,8 @@ func TestSyncAutoOfflineOnUpstreamPaid(t *testing.T) {
 	}
 }
 
-// 上游下架：自动下线；本地能力保持在线；重新上架后自动恢复。
-func TestSyncAutoOfflineOnUpstreamRemoved(t *testing.T) {
+// 上游下架：本地记录删除；本地能力保留；重新上架后重新接入。
+func TestSyncRemovesUpstreamRemovedInterfaces(t *testing.T) {
 	var mu sync.Mutex
 	removed := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -325,32 +325,34 @@ func TestSyncAutoOfflineOnUpstreamRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	it, err := s.GetInterface("tgone")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.GetInterface("tgone"); err == nil {
+		t.Fatal("上游下架后本地记录应被删除")
 	}
-	if it.Status != "offline" || !it.AutoOffline {
-		t.Fatalf("上游下架后应自动下线: status=%s auto=%v", it.Status, it.AutoOffline)
+	if len(res.Removed) != 1 || res.Removed[0] != "tgone" {
+		t.Fatalf("removed=%v, want [tgone]", res.Removed)
 	}
-	if len(res.Offlined) != 1 || res.Offlined[0] != "tgone" {
-		t.Fatalf("offlined=%v, want [tgone]", res.Offlined)
+	if len(res.Offlined) != 0 {
+		t.Fatalf("offlined=%v, want empty", res.Offlined)
 	}
 	if it, _ := s.GetInterface("tkeep"); it.Status != "online" {
 		t.Fatalf("仍在上游的接口应保持在线: status=%s", it.Status)
 	}
 	if it, _ := s.GetInterface(local.Slug); it.Status != "online" || !it.IsLocal {
-		t.Fatalf("本地能力不应被下线: status=%s local=%v", it.Status, it.IsLocal)
+		t.Fatalf("本地能力不应被删除: status=%s local=%v", it.Status, it.IsLocal)
 	}
 
-	// 上游重新上架：自动恢复在线并清除标记。
+	// 上游重新上架：重新创建并上线。
 	mu.Lock()
 	removed = false
 	mu.Unlock()
 	if _, err := s.SyncFromMarket(srv.URL); err != nil {
 		t.Fatal(err)
 	}
-	it, _ = s.GetInterface("tgone")
+	it, err := s.GetInterface("tgone")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if it.Status != "online" || it.AutoOffline {
-		t.Fatalf("上游重新上架后应恢复在线: status=%s auto=%v", it.Status, it.AutoOffline)
+		t.Fatalf("上游重新上架后应重新上线: status=%s auto=%v", it.Status, it.AutoOffline)
 	}
 }

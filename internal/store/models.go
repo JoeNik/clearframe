@@ -50,7 +50,7 @@ type Interface struct {
 	Sort              int       `json:"sort"`
 	FirstSeenAt       time.Time `json:"firstSeenAt"`
 	Adapted           bool      `json:"adapted"`     // 管理员确认已完成本站适配
-	AutoOffline       bool      `json:"autoOffline"` // 因上游转收费或下架而自动下线
+	AutoOffline       bool      `json:"autoOffline"` // 因上游转收费而自动下线
 	IsLocal           bool      `json:"isLocal"`     // 本站本地能力，不参与上游同步与下架处理
 	IsNew             bool      `json:"isNew"`       // 首次发现未满 14 天
 	CreatedAt         time.Time `json:"createdAt"`
@@ -142,15 +142,20 @@ type AdSlot struct {
 
 // LogEntry 访问日志
 type LogEntry struct {
-	ID     int64     `json:"id"`
-	TS     time.Time `json:"ts"`
-	IP     string    `json:"ip"`
-	Method string    `json:"method"`
-	Path   string    `json:"path"`
-	Status int       `json:"status"`
-	Ms     int64     `json:"ms"`
-	Kind   string    `json:"kind"`
-	UA     string    `json:"ua"`
+	ID       int64     `json:"id"`
+	TS       time.Time `json:"ts"`
+	IP       string    `json:"ip"`
+	Method   string    `json:"method"`
+	Path     string    `json:"path"`
+	Status   int       `json:"status"`
+	Ms       int64     `json:"ms"`
+	Kind     string    `json:"kind"`
+	UA       string    `json:"ua"`
+	UserID   int64     `json:"userId"`
+	Username string    `json:"username"`
+	Action   string    `json:"action"`
+	Slug     string    `json:"slug"`
+	Target   string    `json:"target"`
 }
 
 // FishVoicePreset FishAudio 预置音色（公共音色库里的模型）

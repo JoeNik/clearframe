@@ -548,9 +548,11 @@ func (s *Store) PublicAds() map[string]string {
 
 // AddLog 写入访问日志
 func (s *Store) AddLog(e LogEntry) {
-	_, _ = s.db.Exec(`INSERT INTO logs(ts, ip, method, path, status, ms, kind, ua)
-		VALUES(?,?,?,?,?,?,?,?)`, time.Now().Unix(), e.IP, e.Method, truncate(e.Path, 300),
-		e.Status, e.Ms, e.Kind, truncate(e.UA, 200))
+	_, _ = s.db.Exec(`INSERT INTO logs(ts, ip, method, path, status, ms, kind, ua,
+		user_id, username, action, slug, target)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, time.Now().Unix(), e.IP, e.Method, truncate(e.Path, 300),
+		e.Status, e.Ms, e.Kind, truncate(e.UA, 200), e.UserID, truncate(e.Username, 80),
+		truncate(e.Action, 40), truncate(e.Slug, 120), truncateRunes(e.Target, 1200))
 }
 
 // ListLogs 分页读取日志
@@ -560,7 +562,8 @@ func (s *Store) ListLogs(limit, offset int) ([]LogEntry, int, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT id, ts, ip, method, path, status, ms, kind, ua
+	rows, err := s.db.Query(`SELECT id, ts, ip, method, path, status, ms, kind, ua,
+		user_id, username, action, slug, target
 		FROM logs ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, 0, err
@@ -570,7 +573,8 @@ func (s *Store) ListLogs(limit, offset int) ([]LogEntry, int, error) {
 	for rows.Next() {
 		var e LogEntry
 		var ts int64
-		if err := rows.Scan(&e.ID, &ts, &e.IP, &e.Method, &e.Path, &e.Status, &e.Ms, &e.Kind, &e.UA); err != nil {
+		if err := rows.Scan(&e.ID, &ts, &e.IP, &e.Method, &e.Path, &e.Status, &e.Ms, &e.Kind, &e.UA,
+			&e.UserID, &e.Username, &e.Action, &e.Slug, &e.Target); err != nil {
 			return nil, 0, err
 		}
 		e.TS = time.Unix(ts, 0)
@@ -598,6 +602,17 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+func truncateRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 // ConstantTimeEqual 固定时间比较，避免时序侧信道

@@ -16,10 +16,57 @@ import (
 type ctxKey string
 
 const (
-	ctxUser  ctxKey = "user"
-	ctxOwner ctxKey = "owner"
-	ctxIP    ctxKey = "ip"
+	ctxUser ctxKey = "user"
+	ctxIP   ctxKey = "ip"
+	ctxMeta ctxKey = "meta"
 )
+
+// requestMeta 是同一次请求内各 handler 与访问日志共享的可变草稿。
+// accessLogMW 在请求开始放一个指针进 context，handler 可以补充
+// 具体用户、动作、能力与解析目标，响应结束后统一落库。
+type requestMeta struct {
+	UserID   int64
+	Username string
+	Action   string
+	Slug     string
+	Target   string
+}
+
+func requestMetaOf(r *http.Request) *requestMeta {
+	m, _ := r.Context().Value(ctxMeta).(*requestMeta)
+	return m
+}
+
+func noteActor(r *http.Request, u store.User) {
+	if m := requestMetaOf(r); m != nil {
+		m.UserID = u.ID
+		m.Username = u.Username
+	}
+}
+
+func noteUsername(r *http.Request, username string) {
+	if m := requestMetaOf(r); m != nil && strings.TrimSpace(username) != "" {
+		m.Username = strings.TrimSpace(username)
+	}
+}
+
+func noteAction(r *http.Request, action string) {
+	if m := requestMetaOf(r); m != nil && action != "" {
+		m.Action = action
+	}
+}
+
+func noteSlug(r *http.Request, slug string) {
+	if m := requestMetaOf(r); m != nil && slug != "" {
+		m.Slug = slug
+	}
+}
+
+func noteTarget(r *http.Request, target string) {
+	if m := requestMetaOf(r); m != nil && strings.TrimSpace(target) != "" {
+		m.Target = strings.TrimSpace(target)
+	}
+}
 
 // ---------- 客户端 IP ----------
 
@@ -250,6 +297,8 @@ func (w *statusWriter) Flush() {
 func (s *Server) accessLogMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		meta := &requestMeta{}
+		r = r.WithContext(context.WithValue(r.Context(), ctxMeta, meta))
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
 		ms := time.Since(start).Milliseconds()
@@ -257,10 +306,18 @@ func (s *Server) accessLogMW(next http.Handler) http.Handler {
 		// 每请求一行进 stdout/文件（SQLite 里另存 /v1 与 /api 的明细供后台查询）
 		log.Printf("%s %s %d %dms ip=%s", r.Method, r.URL.Path, sw.status, ms, s.clientIP(r))
 
+		act := activityAction(r, meta)
+		// 监控页只有超管能打开，查看动作本身没有追溯价值，不写进行为台账。
+		if act == "monitor_view" {
+			return
+		}
+
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
 			s.st.AddLog(store.LogEntry{
 				IP: s.clientIP(r), Method: r.Method, Path: r.URL.Path,
 				Status: sw.status, Ms: ms, Kind: "gw", UA: r.UserAgent(),
+				UserID: meta.UserID, Username: meta.Username,
+				Action: act, Slug: meta.Slug, Target: meta.Target,
 			})
 			return
 		}
@@ -276,12 +333,112 @@ func (s *Server) accessLogMW(next http.Handler) http.Handler {
 			s.st.AddLog(store.LogEntry{
 				IP: s.clientIP(r), Method: r.Method, Path: r.URL.Path,
 				Status: sw.status, Ms: ms, Kind: kind, UA: r.UserAgent(),
+				UserID: meta.UserID, Username: meta.Username,
+				Action: act, Slug: meta.Slug, Target: meta.Target,
 			})
 			if kind == "playground" && sw.status < 400 {
 				s.st.IncrCounter("calls_total", 1)
 				s.st.IncrCounter("calls:"+time.Now().Format("2006-01-02"), 1)
 			}
 		}
+	})
+}
+
+// activityAction 优先使用 handler 补充的具体动作，其次按路径归类。
+func activityAction(r *http.Request, meta *requestMeta) string {
+	if meta != nil && meta.Action != "" {
+		return meta.Action
+	}
+	p := r.URL.Path
+	m := r.Method
+	switch {
+	case p == "/api/auth/login":
+		return "login"
+	case p == "/api/auth/logout":
+		return "logout"
+	case p == "/api/auth/register":
+		return "register"
+	case p == "/api/auth/password":
+		return "password_change"
+	case p == "/api/auth/forgot-code":
+		return "password_reset_request"
+	case p == "/api/auth/reset-password":
+		return "password_reset"
+	case p == "/api/admin/activity":
+		return "monitor_view"
+	case p == "/api/admin/assets/delete":
+		return "asset_delete"
+	case p == "/api/admin/assets/audio":
+		return "asset_audio"
+	case p == "/api/admin/assets":
+		return "asset_view"
+	case p == "/api/admin/blocklist":
+		if m == http.MethodPost {
+			return "block_add"
+		}
+		if m == http.MethodDelete {
+			return "block_remove"
+		}
+		return "block_view"
+	case strings.HasPrefix(p, "/api/admin/blocklist/"):
+		return "block_remove"
+	case strings.HasPrefix(p, "/api/admin"):
+		return "admin"
+	case p == "/api/public/music/audio":
+		if r.URL.Query().Get("download") == "1" {
+			return "music_download"
+		}
+		return "music_play"
+	case p == "/api/public/playground":
+		return "playground"
+	case strings.HasPrefix(p, "/api/tts/synthesize"):
+		return "tts_synthesize"
+	case p == "/api/tts/voices" && m == http.MethodPost:
+		return "tts_clone"
+	case p == "/api/tts/voice-design":
+		return "tts_design"
+	case strings.HasPrefix(p, "/api/tts/voice-design"):
+		return "tts_design"
+	case strings.HasPrefix(p, "/api/tts/voices"):
+		return "tts_voice"
+	case strings.HasPrefix(p, "/api/tts/renders"):
+		if strings.Contains(p, "/download") {
+			return "tts_download"
+		}
+		if m == http.MethodPost && (strings.Contains(p, "/delete") || strings.Contains(p, "/clear")) {
+			return "tts_delete"
+		}
+		return "tts_renders"
+	case strings.HasPrefix(p, "/api/tts"):
+		return "tts_voice"
+	case strings.HasPrefix(p, "/api/dy"):
+		return "author"
+	case strings.HasPrefix(p, "/v1/"):
+		return "gateway_call"
+	case strings.HasPrefix(p, "/api/public"):
+		return "request"
+	default:
+		return "request"
+	}
+}
+
+// blockMW 对公开入口执行持久化 IP 黑名单拦截。
+// 后台与后台 API 保留访问能力，避免管理员误封自己的网络后无法解除；
+// 登录入口也保留，管理员仍可从被限制的网络登录后台处理。
+func (s *Server) blockMW(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		exempt := p == "/admin" || strings.HasPrefix(p, "/admin/") ||
+			strings.HasPrefix(p, "/api/admin") ||
+			p == "/api/auth/login" || p == "/console" ||
+			strings.HasPrefix(p, "/assets/") || p == "/favicon.ico" ||
+			p == "/robots.txt"
+		if !exempt && s.st.BlockedIP(s.clientIP(r)) {
+			noteAction(r, "blocked_ip")
+			writeErr(w, http.StatusForbidden, "ip_blocked", "当前 IP 已被限制访问")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -343,6 +500,7 @@ func (s *Server) limitMW(next http.Handler) http.Handler {
 
 func (s *Server) currentUser(r *http.Request) (store.User, bool) {
 	if u, ok := r.Context().Value(ctxUser).(store.User); ok {
+		noteActor(r, u)
 		return u, true
 	}
 	c, err := r.Cookie("bpk_sid")
@@ -353,6 +511,7 @@ func (s *Server) currentUser(r *http.Request) (store.User, bool) {
 	if !ok {
 		return store.User{}, false
 	}
+	noteActor(r, u)
 	return u, true
 }
 
@@ -372,6 +531,11 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		u, ok := s.currentUser(r)
 		if !ok || u.Role != "admin" {
 			writeErr(w, http.StatusUnauthorized, "unauthorized", "请先登录管理员账号")
+			return
+		}
+		if s.st.BlockedUser(u.ID, u.Username) {
+			noteAction(r, "blocked_user")
+			writeErr(w, http.StatusForbidden, "user_blocked", "该账号已被限制访问")
 			return
 		}
 		// 使用默认密码的管理员：先改密，否则拒绝所有后台操作
@@ -438,6 +602,6 @@ func (s *Server) housekeeping() {
 		designCacheGC()
 		cfg := s.st.Settings()
 		s.st.PurgeOldRenders(cfg.TTS.KeepRenderDay)
-		s.st.TrimLogs(20000)
+		s.st.TrimLogs(50000)
 	}
 }

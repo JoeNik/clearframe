@@ -19,6 +19,9 @@ type Store struct {
 	db       *sql.DB
 	mu       sync.RWMutex
 	settings Settings
+
+	blockMu    sync.RWMutex
+	blockCache *blockCache
 }
 
 // Open 打开（或创建）数据库并执行迁移
@@ -49,6 +52,9 @@ func Open(path string) (*Store, error) {
 	}
 	if err := s.seed(); err != nil {
 		return nil, err
+	}
+	if err := s.reloadBlocklist(); err != nil {
+		return nil, fmt.Errorf("加载黑名单失败: %w", err)
 	}
 	return s, nil
 }
@@ -194,9 +200,27 @@ CREATE TABLE IF NOT EXISTS logs (
   status INTEGER NOT NULL DEFAULT 0,
   ms INTEGER NOT NULL DEFAULT 0,
   kind TEXT NOT NULL DEFAULT '',
-  ua TEXT NOT NULL DEFAULT ''
+  ua TEXT NOT NULL DEFAULT '',
+  user_id INTEGER NOT NULL DEFAULT 0,
+  username TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL DEFAULT '',
+  slug TEXT NOT NULL DEFAULT '',
+  target TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts);
+
+-- 用户 / IP 黑名单：kind = ip | user。expires_at = 0 表示永久。
+CREATE TABLE IF NOT EXISTS blocklist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE(kind, value)
+);
 
 CREATE TABLE IF NOT EXISTS counters (
   key TEXT PRIMARY KEY,
@@ -313,6 +337,13 @@ func (s *Store) migrate() error {
 		{"interfaces", "auto_offline", "INTEGER NOT NULL DEFAULT 0"},
 		// 本站本地能力：不参与上游市场同步，也不会因上游清单缺失被自动下线
 		{"interfaces", "is_local", "INTEGER NOT NULL DEFAULT 0"},
+		// 行为监控：把请求归到具体用户、动作、能力与目标链接。
+		// 老日志没有这些字段，补空值即可，不影响已有记录。
+		{"logs", "user_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"logs", "username", "TEXT NOT NULL DEFAULT ''"},
+		{"logs", "action", "TEXT NOT NULL DEFAULT ''"},
+		{"logs", "slug", "TEXT NOT NULL DEFAULT ''"},
+		{"logs", "target", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		_, _ = s.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.def)
 	}
@@ -320,6 +351,12 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`UPDATE interfaces SET first_seen_at = created_at WHERE first_seen_at = 0`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_iface_path ON interfaces(path)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`)
+	// 这些索引依赖上面补出的列，必须等 ALTER 完成后再建。
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_user ON logs(user_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_ip ON logs(ip)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_slug ON logs(slug)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_blocklist_kind ON blocklist(kind)`)
 	return nil
 }
 

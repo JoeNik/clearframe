@@ -142,6 +142,7 @@ type MarketSyncResult struct {
 	Synced        int      `json:"synced"`
 	NewInterfaces []string `json:"newInterfaces,omitempty"`
 	Offlined      []string `json:"offlined,omitempty"`
+	Removed       []string `json:"removed,omitempty"`
 	Warnings      []string `json:"warnings,omitempty"`
 }
 
@@ -469,9 +470,9 @@ func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
 		n++
 	}
 
-	// 上游已下架的接口自动下线：只动非本地能力，已经手动下线的保持原状。
-	// auto_offline 置 1，后续上游重新上架且免费时会被同步逻辑自动恢复上线。
-	rows, err := tx.Query(`SELECT slug FROM interfaces WHERE is_local = 0 AND status != 'offline'`)
+	// 上游已下架的接口从本地删除，只保留标记为「本地能力」的记录。
+	// 「下线」只影响展示，记录仍在；这里要让两个环境的接口清单真正一致。
+	rows, err := tx.Query(`SELECT slug FROM interfaces WHERE is_local = 0`)
 	if err != nil {
 		return res, err
 	}
@@ -488,12 +489,11 @@ func (s *Store) SyncFromMarket(base string) (MarketSyncResult, error) {
 	}
 	rows.Close()
 	for _, slug := range removed {
-		if _, err := tx.Exec(`UPDATE interfaces SET status = 'offline', auto_offline = 1, updated_at = ? WHERE slug = ?`,
-			now, slug); err != nil {
+		if _, err := tx.Exec(`DELETE FROM interfaces WHERE slug = ? AND is_local = 0`, slug); err != nil {
 			return res, err
 		}
-		res.Offlined = append(res.Offlined, slug)
-		warnings = append(warnings, fmt.Sprintf("%s: 上游已下架，接口已自动下线", slug))
+		res.Removed = append(res.Removed, slug)
+		warnings = append(warnings, fmt.Sprintf("%s: 上游已下架，本地接口已删除", slug))
 	}
 
 	if err := tx.Commit(); err != nil {

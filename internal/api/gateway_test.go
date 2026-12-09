@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 
 	"jxivideo/internal/store"
@@ -81,5 +82,55 @@ func TestNormalizeParseQuery(t *testing.T) {
 	other := store.Interface{Category: "data", Slug: "dytj"}
 	if got := normalizeParseQuery(other, raw); got != raw {
 		t.Fatalf("non-parse category was rewritten: %q", got)
+	}
+}
+
+func TestExtractParseTarget(t *testing.T) {
+	long := strings.Repeat("影", 1300)
+	cases := []struct {
+		name  string
+		query string
+		body  string
+		want  string
+	}{
+		{
+			name:  "查询串 url",
+			query: "url=" + url.QueryEscape("https://v.douyin.com/example/") + "&quality=hd",
+			want:  "https://v.douyin.com/example/",
+		},
+		{
+			name:  "查询串 share_url",
+			query: "share_url=" + url.QueryEscape("https://www.xiaohongshu.com/explore/abc"),
+			want:  "https://www.xiaohongshu.com/explore/abc",
+		},
+		{
+			name: "JSON body link",
+			body: `{"link":"https://www.douyin.com/video/123","quality":"hd"}`,
+			want: "https://www.douyin.com/video/123",
+		},
+		{
+			name:  "查询串优先于 body",
+			query: "url=" + url.QueryEscape("https://v.douyin.com/query/"),
+			body:  `{"url":"https://v.douyin.com/body/"}`,
+			want:  "https://v.douyin.com/query/",
+		},
+		{
+			name: "超长链接截断",
+			body: `{"content":"` + long + `"}`,
+			want: strings.Repeat("影", 1200) + "…",
+		},
+		{
+			name:  "没有目标",
+			query: "quality=hd",
+			body:  `{"quality":"hd"}`,
+			want:  "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := extractParseTarget(c.query, []byte(c.body)); got != c.want {
+				t.Fatalf("extractParseTarget() = %q, want %q", got, c.want)
+			}
+		})
 	}
 }

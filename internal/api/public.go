@@ -330,6 +330,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
+	noteUsername(r, req.Username)
 	if req.Username == "" || req.Password == "" {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请输入用户名与密码")
 		return
@@ -343,6 +344,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if u.Status != "active" {
 		writeErr(w, http.StatusForbidden, "disabled", "账号已被停用")
+		return
+	}
+	noteActor(r, u)
+	if s.st.BlockedIP(ip) && u.Role != "admin" {
+		noteAction(r, "blocked_ip")
+		writeErr(w, http.StatusForbidden, "ip_blocked", "当前 IP 已被限制访问")
+		return
+	}
+	if s.st.BlockedUser(u.ID, u.Username) {
+		noteAction(r, "blocked_login")
+		writeErr(w, http.StatusForbidden, "user_blocked", "该账号已被限制登录，请联系管理员")
 		return
 	}
 
@@ -371,6 +383,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if u, ok := s.currentUser(r); ok {
+		noteActor(r, u)
+	}
 	if c, err := r.Cookie("bpk_sid"); err == nil {
 		s.st.DeleteSession(c.Value)
 	}
@@ -407,6 +422,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
+	noteUsername(r, req.Username)
 	if len(req.Username) < 3 || len(req.Username) > 32 {
 		writeErr(w, http.StatusBadRequest, "bad_username", "用户名长度需为 3 ~ 32 个字符")
 		return

@@ -34,6 +34,9 @@ func (s *Server) runUpstreamSync() (store.MarketSyncResult, error) {
 		if len(res.Offlined) > 0 {
 			msg += fmt.Sprintf("，自动下线 %d 个", len(res.Offlined))
 		}
+		if len(res.Removed) > 0 {
+			msg += fmt.Sprintf("，删除 %d 个已下架接口", len(res.Removed))
+		}
 		c.UpstreamLastSyncMessage = msg
 	})
 	if err != nil {

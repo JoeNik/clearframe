@@ -264,7 +264,12 @@ func (s *Server) requireTTS(w http.ResponseWriter, r *http.Request) (string, boo
 		writeErr(w, http.StatusForbidden, "disabled", "音色工坊已被管理员关闭")
 		return "", false
 	}
-	_, logged := s.currentUser(r)
+	u, logged := s.currentUser(r)
+	if logged && s.st.BlockedUser(u.ID, u.Username) {
+		noteAction(r, "blocked_user")
+		writeErr(w, http.StatusForbidden, "user_blocked", "该账号已被限制访问")
+		return "", false
+	}
 	if !cfg.TTS.GuestAllowed && !logged {
 		writeErr(w, http.StatusUnauthorized, "login_required", "音色工坊需要登录后使用")
 		return "", false

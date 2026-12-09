@@ -122,6 +122,7 @@ func clientKey(r *http.Request) string {
 func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	cfg := s.st.Settings()
 	start := time.Now()
+	noteAction(r, "gateway_call")
 
 	if !cfg.GatewayEnabled {
 		gwError(w, http.StatusServiceUnavailable, "gateway_disabled", "网关已暂停服务，请稍后再试")
@@ -138,6 +139,10 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		gwError(w, http.StatusNotFound, "model_not_found", "接口不存在："+path)
 		return
+	}
+	noteSlug(r, it.Slug)
+	if it.Category == "parse" {
+		noteAction(r, "parse")
 	}
 	if it.Status == "offline" {
 		gwError(w, http.StatusServiceUnavailable, "interface_offline", "该接口已下线")
@@ -169,6 +174,12 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 			}
 			key = k
 			authed = true
+			noteActor(r, store.User{ID: k.UserID, Username: k.Username})
+			if s.st.BlockedUser(k.UserID, k.Username) {
+				noteAction(r, "blocked_user")
+				gwError(w, http.StatusForbidden, "user_blocked", "该账号已被限制访问")
+				return
+			}
 		} else {
 			gwError(w, http.StatusUnauthorized, "invalid_api_key", "API Key 无效")
 			return
@@ -250,6 +261,9 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if it.Category == "parse" {
+		noteTarget(r, extractParseTarget(rawQuery, body))
+	}
 	stream := wantsStream(r, body)
 
 	upMethod := it.UpstreamMethod
@@ -512,6 +526,38 @@ func gwJSONCode(body []byte) int {
 	return n
 }
 
+// extractParseTarget 从查询串或 JSON 请求体里提取用户要解析的分享链接。
+// 只给后台行为监控看，不参与上游请求；限制长度避免异常大字段拖垮日志表。
+func extractParseTarget(rawQuery string, body []byte) string {
+	keys := []string{"url", "share_url", "shareUrl", "link", "content", "text"}
+	if q, err := url.ParseQuery(rawQuery); err == nil {
+		for _, k := range keys {
+			if v := strings.TrimSpace(q.Get(k)); v != "" {
+				return clipTarget(v)
+			}
+		}
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err == nil {
+		for _, k := range keys {
+			if v, ok := m[k].(string); ok {
+				if v = strings.TrimSpace(v); v != "" {
+					return clipTarget(v)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func clipTarget(s string) string {
+	s = strings.TrimSpace(s)
+	if len([]rune(s)) > 1200 {
+		return string([]rune(s)[:1200]) + "…"
+	}
+	return s
+}
+
 // normalizeParseQuery 归一化解析类接口的分享链接。
 // 抖音搜索结果/精选页常是 /search|/jingxuan/...?modal_id=<作品id> 这种页面地址，
 // 上游解析器只认作品直链，原样转发会报「分享链接不符合规范」。
@@ -722,6 +768,7 @@ func (s *Server) handleAdminSync(w http.ResponseWriter, r *http.Request) {
 		"synced":        res.Synced,
 		"newInterfaces": res.NewInterfaces,
 		"offlined":      res.Offlined,
+		"removed":       res.Removed,
 		"warnings":      res.Warnings,
 		"lastSyncAt":    cfg.UpstreamLastSyncAt,
 		"lastMessage":   cfg.UpstreamLastSyncMessage,

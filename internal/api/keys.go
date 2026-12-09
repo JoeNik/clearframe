@@ -12,6 +12,11 @@ import (
 func (s *Server) requireLogin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if u, ok := s.currentUser(r); ok {
+			if s.st.BlockedUser(u.ID, u.Username) {
+				noteAction(r, "blocked_user")
+				writeErr(w, http.StatusForbidden, "user_blocked", "该账号已被限制访问")
+				return
+			}
 			next(w, r.WithContext(context.WithValue(r.Context(), ctxUser, u)))
 			return
 		}

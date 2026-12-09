@@ -11,7 +11,7 @@
   const TITLES = {
     overview: '概览', interfaces: '能力管理', categories: '分类管理',
     tts: '音色工坊', settings: '全局设置', ads: '广告位',
-    users: '账号管理', logs: '访问日志', data: '导入导出'
+    users: '账号管理', activity: '行为监控', logs: '行为监控', data: '导入导出'
   };
 
   // ============ 通用 UI ============
@@ -221,9 +221,12 @@
   // ============ 路由 ============
   function route() {
     let v = location.hash.replace(/^#\/?/, '') || 'overview';
+    if (v === 'logs') v = 'activity'; // 旧书签兼容
     if (!TITLES[v]) v = 'overview';
     CUR_VIEW = v;
     $('#pageTitle').textContent = TITLES[v];
+    const quickAdd = $('#btnQuickAdd');
+    if (quickAdd) quickAdd.style.display = (v === 'overview' || v === 'interfaces') ? '' : 'none';
     $$('#adminNav a').forEach(function (a) {
       a.classList.toggle('on', a.getAttribute('data-v') === v);
     });
@@ -246,7 +249,7 @@
       '</div>' +
       '<div style="display:grid;grid-template-columns:1.6fr 1fr;gap:14px;align-items:start" class="ov-grid">' +
       '<div class="panel"><div class="panel-head"><h3>最近请求</h3><span class="sp"></span>' +
-      '<a class="btn btn-quiet btn-sm" href="#/logs">全部</a></div>' +
+      '<a class="btn btn-quiet btn-sm" href="#/activity">全部</a></div>' +
       '<div class="table-wrap" style="border:0;border-radius:0">' +
       '<table class="tbl"><thead><tr><th>时间</th><th>方法</th><th>路径</th><th>状态</th><th>耗时</th></tr></thead><tbody>' +
       (d.recentLogs || []).map(function (l) {
@@ -323,17 +326,21 @@
     const syncBtn = $('#admSync');
     if (syncBtn) {
       syncBtn.addEventListener('click', async function () {
-        if (!window.confirm('将从上游接口市场拉取接口清单，同名接口的内容会更新。新接口会标记为「新接入 / 未适配」；上游已收费的接口会自动下线。继续？')) return;
+        if (!window.confirm('将从上游接口市场拉取接口清单：同名接口会更新；上游已下架的接口会从本地删除；上游已收费的接口会自动下线。继续？')) return;
         syncBtn.disabled = true;
         syncBtn.innerHTML = '<span class="spinner"></span> 同步中';
         try {
           const r = await api.post('/api/admin/sync', {});
           const warns = (r.warnings || []).filter(Boolean);
+          const bits = [];
+          if ((r.removed || []).length) bits.push('删除 ' + r.removed.length + ' 个已下架接口');
+          if ((r.offlined || []).length) bits.push('下线 ' + r.offlined.length + ' 个收费接口');
+          const summary = '已同步 ' + r.synced + ' 个接口' + (bits.length ? ' · ' + bits.join(' · ') : '');
           if (warns.length) {
-            // 上游转收费等联动提醒需要管理员看到，直接展示内容
-            toast('已同步 ' + r.synced + ' 个接口 · ' + warns.slice(0, 3).join('；') + (warns.length > 3 ? ' 等 ' + warns.length + ' 条' : ''), 'warn', 6000);
+            // 上游转收费、下架删除等联动提醒需要管理员看到，直接展示内容
+            toast(summary + ' · ' + warns.slice(0, 3).join('；') + (warns.length > 3 ? ' 等 ' + warns.length + ' 条' : ''), 'warn', 6000);
           } else {
-            toast('已同步 ' + r.synced + ' 个接口', 'ok');
+            toast(summary, 'ok');
           }
           viewInterfaces();
         } catch (e) {
@@ -538,7 +545,7 @@
       '</div>' +
       '<div style="display:flex;gap:28px;flex-wrap:wrap;margin-bottom:8px">' +
       '<label class="switchline"><input type="checkbox" data-k="requiresLogin"' + (d.requiresLogin ? ' checked' : '') + '> 需要登录才能调用</label>' +
-      '<label class="switchline"><input type="checkbox" data-k="isLocal"' + (d.isLocal ? ' checked' : '') + '> 本地能力（不参与上游同步，不会因上游下架而离线）</label>' +
+      '<label class="switchline"><input type="checkbox" data-k="isLocal"' + (d.isLocal ? ' checked' : '') + '> 本地能力（不参与上游同步，不会被同步删除）</label>' +
       '<label class="switchline">状态：<select class="select" data-k="status" style="width:110px;height:30px">' +
       '<option value="online"' + (d.status === 'online' ? ' selected' : '') + '>已上线</option>' +
       '<option value="offline"' + (d.status === 'offline' ? ' selected' : '') + '>已下线</option>' +
@@ -739,7 +746,7 @@
       '</div>' +
       sw('gatewayEnabled', s.gatewayEnabled, '启用 /v1 网关转发（关闭后所有调用返回 503）') +
       '<div style="border-top:1px solid var(--line);margin:18px 0 14px"></div>' +
-      sw('upstreamSyncEnabled', s.upstreamSyncEnabled !== false, '定时同步上游接口（发现新接口、收费变更、下架自动处理）') +
+      sw('upstreamSyncEnabled', s.upstreamSyncEnabled !== false, '定时同步上游接口（发现新接口、收费变更、下架自动删除）') +
       '<div class="form-grid">' +
       field('同步间隔（分钟）', num('upstreamSyncIntervalMin', s.upstreamSyncIntervalMin || 360),
         '最短 15 分钟，最长 7 天；服务启动后约 90 秒进行第一次检查') +
@@ -1560,6 +1567,688 @@
     $('#lgRefresh').addEventListener('click', viewLogs);
   }
 
+  // ============ 行为监控 ============
+  // 监控台不是通用报表：顶部用一条请求信号轨表示节奏，下面按「行为流 / 本地文件 /
+  // 黑名单」三件事工作。筛选状态保留在本页，切换页签不会丢。
+  const ACT = {
+    tab: 'stream',
+    days: 1,
+    action: '',
+    slug: '',
+    user: '',
+    ip: '',
+    q: '',
+    limit: 30,
+    offset: 0,
+    total: 0,
+    lastItems: [],
+    summary: null,
+    assets: { type: 'all', q: '', limit: 30, offset: 0, total: 0, lastItems: [] },
+    blockKind: 'ip',
+    blockList: null
+  };
+
+  function actRangeText(days) {
+    return days === 1 ? '最近 24 小时' : days === 7 ? '最近 7 天' : '最近 30 天';
+  }
+  function actTime(v) {
+    if (!v) return '—';
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return '—';
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    return sameDay
+      ? d.toLocaleTimeString('zh-CN', { hour12: false })
+      : d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+  function actFullTime(v) {
+    if (!v) return '—';
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { hour12: false });
+  }
+  function actNum(n) { return (n || 0).toLocaleString('en-US'); }
+  function actPct(n, total) {
+    if (!total) return '0';
+    return ((n || 0) / total * 100).toFixed((n / total) < 0.01 ? 1 : 0).replace(/\.0$/, '');
+  }
+  function actInitial(name) {
+    const s = String(name || '游').trim();
+    return s ? s.slice(0, 1).toUpperCase() : '游';
+  }
+  function actActionClass(action) {
+    const a = String(action || '');
+    if (a === 'parse' || a === 'gateway_call') return 'parse';
+    if (a.indexOf('tts') === 0) return 'tts';
+    if (a.indexOf('music') === 0) return 'music';
+    if (a.indexOf('blocked') === 0 || a === 'login' || a === 'register' || a === 'password_change' ||
+      a === 'password_reset' || a === 'password_reset_request' || a === 'logout') return 'secure';
+    if (a.indexOf('block_') === 0 || a.indexOf('asset') === 0 || a === 'monitor_view' || a === 'admin') return 'admin';
+    return 'access';
+  }
+  function actActor(e) {
+    if (e.username) return e.username;
+    if (e.userId > 0) return '用户 #' + e.userId;
+    return '游客';
+  }
+  function actActorKind(e) {
+    if (e.userId > 0) return '用户';
+    if (e.username) return '尝试账号';
+    return '未登录';
+  }
+  function actCap(e) {
+    if (e.capability || e.slug) return e.capability || e.slug;
+    if (/^tts_/.test(e.action)) return '音色工坊';
+    if (e.action === 'music_play' || e.action === 'music_download') return '音乐工作台';
+    return '—';
+  }
+  function actTargetText(e) {
+    return e.target || e.path || '—';
+  }
+  function actStatusClass(status) {
+    return status >= 400 ? 'bad' : status >= 300 ? 'warn' : 'ok';
+  }
+  function actDuration(ms) {
+    if (!ms) return '0ms';
+    return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : ms + 'ms';
+  }
+  function actNowText() {
+    return new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  }
+  function actEmpty(title, sub, actionHTML) {
+    return '<div class="act-empty"><span class="act-empty-mark">' + icon('gauge', 24) + '</span>' +
+      '<b>' + esc(title) + '</b><p>' + esc(sub || '') + '</p>' +
+      (actionHTML || '') + '</div>';
+  }
+  function actError(msg) {
+    return '<div class="act-empty act-empty-error"><span class="act-empty-mark">' + icon('alert', 24) + '</span>' +
+      '<b>读取失败</b><p>' + esc(msg || '请稍后刷新') + '</p>' +
+      '<button class="btn btn-ghost btn-sm" id="actRetry">重新加载</button></div>';
+  }
+
+  function actShell() {
+    const tab = function (k, ico, label) {
+      return '<button type="button" class="act-tab' + (ACT.tab === k ? ' on' : '') +
+        '" data-atab="' + k + '" role="tab" aria-selected="' + (ACT.tab === k) + '">' +
+        icon(ico, 15) + '<span>' + label + '</span></button>';
+    };
+    return '<div class="act-shell">' +
+      '<div class="act-tabbar" role="tablist" aria-label="行为监控分类">' +
+      tab('stream', 'gauge', '行为流') +
+      tab('files', 'folder', '本地文件') +
+      tab('block', 'shield', '黑名单') +
+      '<span class="act-tabbar-note" id="actLastRefresh">就绪</span>' +
+      '</div><div id="actBody" class="act-body"></div></div>';
+  }
+
+  async function viewActivity() {
+    $('#adminContent').innerHTML = actShell();
+    $$('#adminContent [data-atab]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const next = b.getAttribute('data-atab');
+        if (next === ACT.tab) return;
+        ACT.tab = next;
+        viewActivity();
+      });
+    });
+    await loadActTab();
+  }
+
+  async function loadActTab() {
+    const body = $('#actBody');
+    body.innerHTML = '<div class="skeleton" style="height:160px"></div>';
+    try {
+      if (ACT.tab === 'files') await loadActFiles();
+      else if (ACT.tab === 'block') await loadActBlocklist();
+      else await loadActStream();
+      const stamp = $('#actLastRefresh');
+      if (stamp) stamp.textContent = '更新于 ' + actNowText();
+    } catch (e) {
+      body.innerHTML = actError(e.message);
+      const retry = $('#actRetry');
+      if (retry) retry.addEventListener('click', loadActTab);
+    }
+  }
+
+  function actQuery() {
+    const p = new URLSearchParams();
+    p.set('days', String(ACT.days));
+    p.set('limit', String(ACT.limit));
+    p.set('offset', String(ACT.offset));
+    if (ACT.action) p.set('action', ACT.action);
+    if (ACT.slug) p.set('slug', ACT.slug);
+    if (ACT.user) p.set('user', ACT.user);
+    if (ACT.ip) p.set('ip', ACT.ip);
+    if (ACT.q) p.set('q', ACT.q);
+    return p.toString();
+  }
+
+  async function loadActStream() {
+    const d = await api.get('/api/admin/activity?' + actQuery());
+    ACT.total = d.total || 0;
+    ACT.summary = d.summary || {};
+    ACT.lastItems = d.items || [];
+    $('#actBody').innerHTML = actStreamHTML(d);
+    bindActStream();
+  }
+
+  function actSignalHTML(summary) {
+    const buckets = summary.buckets || [];
+    const max = Math.max(1, buckets.reduce(function (m, b) { return Math.max(m, b.total || 0); }, 0));
+    const bars = buckets.map(function (b) {
+      const h = Math.max(2, Math.round((b.total || 0) / max * 100));
+      return '<span class="act-bar' + (b.failed ? ' has-fail' : '') + '" style="height:' + h + '%" ' +
+        'title="' + esc(b.label + ' · ' + actNum(b.total) + ' 次' + (b.failed ? '，失败 ' + b.failed : '')) + '"></span>';
+    }).join('');
+    const first = buckets.length ? buckets[0].label : '—';
+    const last = buckets.length ? buckets[buckets.length - 1].label : '—';
+    return '<div class="act-signal-wrap">' +
+      '<div class="act-signal-head"><span>请求信号</span><span>' + esc(first) + ' → ' + esc(last) + '</span></div>' +
+      '<div class="act-signal">' + bars + '</div>' +
+      '<div class="act-signal-foot"><span>红色标记为失败请求</span><span>平均 ' + actDuration(summary.avgMs) + '</span></div>' +
+      '</div>';
+  }
+
+  function actReadout(label, value, sub) {
+    return '<div class="act-readout"><span>' + esc(label) + '</span><b>' + esc(value) + '</b>' +
+      '<small>' + esc(sub || '') + '</small></div>';
+  }
+
+  function actActionText(code) {
+    const opts = (ACT.summary && ACT.summary.actionOptions) || [];
+    const hit = opts.find(function (x) { return x.key === code; });
+    return hit ? hit.label : code;
+  }
+  function actCapText(slug) {
+    const opts = (ACT.summary && ACT.summary.capabilityOptions) || [];
+    const hit = opts.find(function (x) { return x.slug === slug; });
+    return hit ? (hit.name || slug) : slug;
+  }
+  function actFilterChips() {
+    const chips = [];
+    const add = function (k, label) {
+      chips.push('<button type="button" class="act-chip" data-clearf="' + k + '">' +
+        esc(label) + ' <span>×</span></button>');
+    };
+    if (ACT.action) add('action', '行为：' + actActionText(ACT.action));
+    if (ACT.slug) add('slug', '能力：' + actCapText(ACT.slug));
+    if (ACT.user) add('user', '账号：' + ACT.user);
+    if (ACT.ip) add('ip', 'IP：' + ACT.ip);
+    if (ACT.q) add('q', '搜索：' + ACT.q);
+    return chips.length ? '<div class="act-chips">' + chips.join('') + '</div>' : '';
+  }
+
+  function actStreamHTML(d) {
+    const s = d.summary || {};
+    const failureRate = actPct(s.failed, s.total);
+    const actionOpts = (s.actionOptions || []).map(function (o) {
+      return '<option value="' + esc(o.key) + '"' + (ACT.action === o.key ? ' selected' : '') + '>' +
+        esc(o.label) + ' · ' + actNum(o.count) + '</option>';
+    }).join('');
+    const capOpts = (s.capabilityOptions || []).map(function (o) {
+      return '<option value="' + esc(o.slug) + '"' + (ACT.slug === o.slug ? ' selected' : '') + '>' +
+        esc(o.name || o.slug) + '</option>';
+    }).join('');
+    const items = d.items || [];
+    const total = d.total || 0;
+    const page = Math.floor(ACT.offset / ACT.limit) + 1;
+    const pages = Math.max(1, Math.ceil(total / ACT.limit));
+
+    const rows = items.length ? items.map(function (e) {
+      const cls = actActionClass(e.action);
+      return '<button type="button" class="act-event" data-aid="' + e.id + '">' +
+        '<span class="act-when mono">' + esc(actTime(e.ts)) + '</span>' +
+        '<span class="act-actor"><i class="act-avatar ' + (e.userId > 0 ? 'is-user' : '') + '">' +
+        esc(actInitial(actActor(e))) + '</i><span><b>' + esc(actActor(e)) + '</b><small>' +
+        esc(actActorKind(e)) + '</small></span></span>' +
+        '<span class="act-what"><span class="act-action ' + cls + '">' + esc(e.actionLabel || e.action || '请求') +
+        '</span><b>' + esc(actCap(e)) + '</b><small class="mono">' + esc(actTargetText(e)) + '</small></span>' +
+        '<span class="act-ip mono">' + esc(e.ip || '—') + '</span>' +
+        '<span class="act-result"><em class="' + actStatusClass(e.status) + '">' + (e.status || '—') +
+        '</em><small>' + actDuration(e.ms) + '</small></span></button>';
+    }).join('') : '<div class="act-empty">' + icon('gauge', 22) +
+      '<b>还没有行为记录</b><p>用户登录、解析、调用能力或使用音色工坊后，会出现在这里。</p></div>';
+
+    return '<section class="act-hero">' +
+      '<div class="act-hero-copy">' +
+      '<div class="act-kicker"><span class="act-live"></span>行为信号 · ' + actRangeText(ACT.days) + '</div>' +
+      '<div class="act-total"><b>' + actNum(s.total) + '</b><span>次行为</span></div>' +
+      '<div class="act-readouts">' +
+      actReadout('独立账号', actNum(s.users), '含登录名') +
+      actReadout('活跃 IP', actNum(s.ips), '按来源去重') +
+      actReadout('能力调用', actNum(s.capabilityCalls), '经过网关') +
+      actReadout('失败率', failureRate + '%', actNum(s.failed) + ' 次失败') +
+      '</div></div>' + actSignalHTML(s) + '</section>' +
+      '<div class="act-toolbar">' +
+      '<div class="act-range" role="group" aria-label="时间范围">' +
+      [1, 7, 30].map(function (n) {
+        return '<button type="button" data-days="' + n + '" class="' + (ACT.days === n ? 'on' : '') + '">' +
+          (n === 1 ? '24 小时' : n + ' 天') + '</button>';
+      }).join('') + '</div>' +
+      '<select class="select act-select" id="actAction" aria-label="行为类型"><option value="">全部行为</option>' +
+      actionOpts + '</select>' +
+      '<select class="select act-select" id="actSlug" aria-label="能力"><option value="">全部能力</option>' +
+      capOpts + '</select>' +
+      '<div class="act-search"><input class="input" id="actQ" value="' + esc(ACT.q) +
+      '" placeholder="搜索用户 / IP / 能力 / 解析链接" aria-label="搜索行为">' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="actGo">' + icon('search', 14) + '</button></div>' +
+      '<button type="button" class="btn btn-quiet btn-sm" id="actRefresh">' + icon('gauge', 14) + ' 刷新</button>' +
+      '</div>' + actFilterChips() +
+      '<div class="act-workbench">' +
+      '<section class="act-stream-panel"><div class="act-panel-head"><div><h3>行为流</h3>' +
+      '<p>按时间倒序，点击一条查看完整上下文</p></div><span class="sp"></span>' +
+      '<span class="act-count">' + actNum(total) + ' 条</span></div>' +
+      '<div class="act-event-list">' + rows + '</div>' +
+      '<div class="act-pager"><span>第 ' + page + ' / ' + pages + ' 页</span><span class="sp"></span>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="actPrev"' + (ACT.offset <= 0 ? ' disabled' : '') + '>上一页</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="actNext"' +
+      (ACT.offset + ACT.limit >= total ? ' disabled' : '') + '>下一页</button></div></section>' +
+      actRailHTML(s) + '</div>';
+  }
+
+  function actRailHTML(s) {
+    const rank = function (list, render, empty) {
+      if (!list || !list.length) return '<p class="act-quiet">' + esc(empty) + '</p>';
+      const max = Math.max.apply(null, list.map(function (x) { return x.count || 0; })) || 1;
+      return '<div class="act-rank-list">' + list.map(function (x) {
+        const w = Math.max(4, Math.round((x.count || 0) / max * 100));
+        return render(x, w);
+      }).join('') + '</div>';
+    };
+    return '<aside class="act-rail">' +
+      '<section><div class="act-rail-head"><h3>高频行为</h3><span>' + actRangeText(ACT.days) + '</span></div>' +
+      rank(s.actions, function (x, w) {
+        return '<div class="act-rank"><div class="act-rank-top"><span>' + esc(x.label) + '</span><b>' +
+          actNum(x.count) + '</b></div><i><em style="width:' + w + '%"></em></i></div>';
+      }, '这个时间段还没有行为') + '</section>' +
+      '<section><div class="act-rail-head"><h3>热门能力</h3><span>按调用次数</span></div>' +
+      rank(s.capabilities, function (x, w) {
+        return '<div class="act-rank"><div class="act-rank-top"><span>' + esc(x.name || x.slug) + '</span><b>' +
+          actNum(x.count) + '</b></div><i><em style="width:' + w + '%"></em></i><small class="mono">' +
+          esc(x.slug) + '</small></div>';
+      }, '还没有能力调用') + '</section>' +
+      '<section><div class="act-rail-head"><h3>活跃账号</h3><span>点击筛选</span></div>' +
+      rank(s.topUsers, function (x, w) {
+        return '<button type="button" class="act-rank act-rank-btn" data-rank-user="' + esc(x.username || '') +
+          '"><div class="act-rank-top"><span>' + esc(x.username || ('用户 #' + x.userId)) + '</span><b>' +
+          actNum(x.count) + '</b></div><i><em style="width:' + w + '%"></em></i></button>';
+      }, '还没有登录用户行为') + '</section>' +
+      '<section><div class="act-rail-head"><h3>活跃 IP</h3><span>点击筛选</span></div>' +
+      rank(s.topIps, function (x, w) {
+        return '<button type="button" class="act-rank act-rank-btn mono" data-rank-ip="' + esc(x.ip) +
+          '"><div class="act-rank-top"><span>' + esc(x.ip) + '</span><b>' + actNum(x.count) +
+          '</b></div><i><em style="width:' + w + '%"></em></i></button>';
+      }, '还没有 IP 数据') + '</section></aside>';
+  }
+
+  function bindActStream() {
+    $$('#adminContent [data-days]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ACT.days = Number(b.getAttribute('data-days'));
+        ACT.offset = 0;
+        loadActStream().catch(function () {});
+      });
+    });
+    const action = $('#actAction');
+    if (action) action.addEventListener('change', function () {
+      ACT.action = action.value; ACT.offset = 0; loadActStream().catch(function () {});
+    });
+    const slug = $('#actSlug');
+    if (slug) slug.addEventListener('change', function () {
+      ACT.slug = slug.value; ACT.offset = 0; loadActStream().catch(function () {});
+    });
+    const q = $('#actQ');
+    const runSearch = function () {
+      ACT.q = q.value.trim(); ACT.offset = 0; loadActStream().catch(function () {});
+    };
+    if (q) q.addEventListener('keydown', function (e) { if (e.key === 'Enter') runSearch(); });
+    if ($('#actGo')) $('#actGo').addEventListener('click', runSearch);
+    if ($('#actRefresh')) $('#actRefresh').addEventListener('click', function () { loadActTab(); });
+    if ($('#actPrev')) $('#actPrev').addEventListener('click', function () {
+      ACT.offset = Math.max(0, ACT.offset - ACT.limit); loadActStream().catch(function () {});
+    });
+    if ($('#actNext')) $('#actNext').addEventListener('click', function () {
+      ACT.offset += ACT.limit; loadActStream().catch(function () {});
+    });
+    $$('#adminContent [data-clearf]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const k = b.getAttribute('data-clearf');
+        ACT[k] = '';
+        ACT.offset = 0;
+        loadActStream().catch(function () {});
+      });
+    });
+    $$('#adminContent [data-rank-user]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ACT.user = b.getAttribute('data-rank-user'); ACT.offset = 0;
+        loadActStream().catch(function () {});
+      });
+    });
+    $$('#adminContent [data-rank-ip]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ACT.ip = b.getAttribute('data-rank-ip'); ACT.offset = 0;
+        loadActStream().catch(function () {});
+      });
+    });
+    $$('#adminContent [data-aid]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const id = Number(b.getAttribute('data-aid'));
+        const item = ACT.lastItems.find(function (x) { return x.id === id; });
+        if (item) openActDetail(item);
+      });
+    });
+  }
+
+  function openActDetail(e) {
+    const row = function (k, v) {
+      return '<div class="act-detail-row"><span>' + esc(k) + '</span><b>' + v + '</b></div>';
+    };
+    const targetLabel = e.action === 'parse' ? '解析链接'
+      : (e.action === 'block_add' || e.action === 'blocked_ip' ? '拦截对象' : '目标');
+    const target = e.target
+      ? '<div class="act-detail-target"><span>' + targetLabel + '</span><div class="mono">' +
+        esc(e.target) + '</div><button type="button" class="btn btn-quiet btn-sm" id="actCopyTarget">复制</button></div>'
+      : '';
+    const body = '<div class="act-detail">' +
+      row('时间', esc(actFullTime(e.ts))) +
+      row('账号', esc(actActor(e)) + ' <span class="act-who-kind">' + esc(actActorKind(e)) + '</span>') +
+      row('来源 IP', '<span class="mono">' + esc(e.ip || '—') + '</span>') +
+      row('行为', '<span class="act-action ' + actActionClass(e.action) + '">' + esc(e.actionLabel || e.action) + '</span>') +
+      row('能力', esc(actCap(e)) + (e.slug ? ' <span class="mono act-slug">' + esc(e.slug) + '</span>' : '')) +
+      row('请求', '<span class="mono">' + esc(e.method || '—') + ' ' + esc(e.path || '—') + '</span>') +
+      row('结果', '<span class="mono ' + (e.status >= 400 ? 'act-red' : 'act-green') + '">' +
+        esc(String(e.status || '—')) + '</span> · ' + actDuration(e.ms)) +
+      target +
+      (e.ua ? '<div class="act-detail-ua"><span>User-Agent</span><div class="mono">' + esc(e.ua) + '</div></div>' : '') +
+      '</div>';
+    const foot = '<button type="button" class="btn btn-ghost" data-act-close>关闭</button>' +
+      (e.username ? '<button type="button" class="btn btn-ghost" data-act-filter-user>只看此账号</button>' : '') +
+      (e.ip ? '<button type="button" class="btn btn-ghost" data-act-filter-ip>只看此 IP</button>' : '') +
+      (e.ip ? '<button type="button" class="btn btn-danger" data-act-block-ip>拉黑此 IP</button>' : '') +
+      (e.username && e.userId > 0 ? '<button type="button" class="btn btn-danger" data-act-block-user>拉黑此账号</button>' : '');
+    modal('行为详情 #' + e.id, body, foot);
+    const close = function () { closeModal(); };
+    $$('#modalRoot [data-act-close]').forEach(function (b) { b.addEventListener('click', close); });
+    if ($('#actCopyTarget')) $('#actCopyTarget').addEventListener('click', function () { copy(e.target); });
+    const filter = function (k, v) {
+      ACT[k] = v; ACT.offset = 0; close(); loadActStream().catch(function () {});
+    };
+    if ($('#modalRoot [data-act-filter-user]')) {
+      $('#modalRoot [data-act-filter-user]').addEventListener('click', function () { filter('user', e.username); });
+    }
+    if ($('#modalRoot [data-act-filter-ip]')) {
+      $('#modalRoot [data-act-filter-ip]').addEventListener('click', function () { filter('ip', e.ip); });
+    }
+    if ($('#modalRoot [data-act-block-ip]')) {
+      $('#modalRoot [data-act-block-ip]').addEventListener('click', function () {
+        close(); openActBlock('ip', e.ip);
+      });
+    }
+    if ($('#modalRoot [data-act-block-user]')) {
+      $('#modalRoot [data-act-block-user]').addEventListener('click', function () {
+        close(); openActBlock('user', e.username);
+      });
+    }
+  }
+
+  function actBlockDurationOptions() {
+    return '<option value="1">1 小时</option><option value="24" selected>24 小时</option>' +
+      '<option value="168">7 天</option><option value="720">30 天</option><option value="0">永久</option>';
+  }
+
+  function openActBlock(kind, value) {
+    const body = '<div class="act-block-dialog">' +
+      '<div class="act-block-target"><span>' + (kind === 'ip' ? 'IP / CIDR' : '用户名') + '</span><b class="mono">' +
+      esc(value || '') + '</b></div>' +
+      '<div class="field"><label>原因</label><input class="input" id="actBlockReason" maxlength="200" ' +
+      'placeholder="例如：高频刷接口 / 异常下载"></div>' +
+      '<div class="field"><label>有效期</label><select class="select" id="actBlockDuration">' +
+      actBlockDurationOptions() + '</select></div>' +
+      '<p class="act-form-hint">加入后立即生效。用户会无法登录；IP 会无法访问前台与公开接口，后台入口保留以便解除误封。</p></div>';
+    modal('加入黑名单', body,
+      '<button type="button" class="btn btn-ghost" id="actBlockCancel">取消</button>' +
+      '<button type="button" class="btn btn-danger" id="actBlockSave">确认加入</button>');
+    $('#actBlockCancel').addEventListener('click', closeModal);
+    $('#actBlockSave').addEventListener('click', async function () {
+      const btn = $('#actBlockSave');
+      const hours = Number($('#actBlockDuration').value || 0);
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 提交中';
+      try {
+        await api.post('/api/admin/blocklist', {
+          kind: kind,
+          value: value,
+          reason: $('#actBlockReason').value.trim(),
+          expiresAt: hours > 0 ? Math.floor(Date.now() / 1000) + hours * 3600 : 0
+        });
+        closeModal();
+        toast('已加入黑名单', 'ok');
+        if (ACT.tab === 'block') loadActBlocklist().catch(function () {});
+        else loadActStream().catch(function () {});
+      } catch (e) {
+        toast(e.message, 'err');
+        btn.disabled = false; btn.textContent = '确认加入';
+      }
+    });
+  }
+
+  // ---------- 本地文件 ----------
+  async function loadActFiles() {
+    const p = new URLSearchParams({
+      type: ACT.assets.type, limit: String(ACT.assets.limit), offset: String(ACT.assets.offset)
+    });
+    if (ACT.assets.q) p.set('q', ACT.assets.q);
+    const [d, parseD] = await Promise.all([
+      api.get('/api/admin/assets?' + p.toString()),
+      api.get('/api/admin/activity?days=30&action=parse&limit=8').catch(function () { return { items: [], total: 0 }; })
+    ]);
+    ACT.assets.total = d.total || 0;
+    ACT.assets.lastItems = d.items || [];
+    $('#actBody').innerHTML = actFilesHTML(d, parseD);
+    bindActFiles();
+  }
+
+  function actFilesHTML(d, parseD) {
+    const s = d.summary || {};
+    const items = d.items || [];
+    const total = d.total || 0;
+    const page = Math.floor(ACT.assets.offset / ACT.assets.limit) + 1;
+    const pages = Math.max(1, Math.ceil(total / ACT.assets.limit));
+    const voicePct = s.totalBytes ? Math.round(s.voiceBytes / s.totalBytes * 100) : 0;
+    const rows = items.length ? items.map(function (a) {
+      const audio = '/api/admin/assets/audio?type=' + a.type + '&id=' + a.id;
+      return '<div class="asset-row" data-asset-type="' + a.type + '" data-asset-id="' + a.id + '">' +
+        '<span class="asset-kind ' + a.type + '">' + (a.type === 'voice' ? '音色' : '合成') + '</span>' +
+        '<div class="asset-main"><b>' + esc(a.name) + '</b><small>' + esc(a.ownerLabel) + ' · ' +
+        esc(actFullTime(a.createdAt)) + ' · ' + bytes(a.size) +
+        (a.durationMs ? ' · ' + (a.durationMs / 1000).toFixed(1) + 's' : '') +
+        (a.published ? ' · <span class="tag tag-free">已发布</span>' : '') + '</small>' +
+        (a.text ? '<p>' + esc(a.text.length > 90 ? a.text.slice(0, 90) + '…' : a.text) + '</p>' : '') +
+        '</div>' +
+        '<audio controls preload="none" src="' + audio + '"></audio>' +
+        '<div class="asset-actions">' +
+        '<a class="iconbtn" href="' + audio + '&download=1" title="下载">' + icon('download', 13) + '</a>' +
+        '<button type="button" class="iconbtn danger" data-asset-del title="删除">' + icon('trash', 13) + '</button>' +
+        '</div></div>';
+    }).join('') : '<div class="act-empty">' + icon('folder', 22) + '<b>没有匹配的音频文件</b>' +
+      '<p>音色样本和合成音频都保存在本地数据库中，删除后会立即从列表消失。</p></div>';
+
+    const parseRows = (parseD.items || []).length ? parseD.items.map(function (e) {
+      return '<div class="parse-row"><span class="mono act-when">' + esc(actTime(e.ts)) + '</span>' +
+        '<span class="parse-who">' + esc(actActor(e)) + ' <small class="mono">' + esc(e.ip || '—') + '</small></span>' +
+        '<span class="parse-target mono">' + esc(e.target || '—') + '</span>' +
+        '<span class="parse-actions"><button type="button" class="iconbtn" data-copy-target="' +
+        esc(e.target || '') + '" title="复制链接">' + icon('copy', 12) + '</button></span></div>';
+    }).join('') : '<div class="act-empty act-empty-small">' + icon('link', 20) +
+      '<b>还没有解析链接</b><p>用户通过解析能力提交分享链接后，这里会保留最近记录。</p></div>';
+
+    return '<section class="act-hero act-hero-files">' +
+      '<div class="act-hero-copy"><div class="act-kicker"><span class="act-live"></span>本地存储 · 未删除</div>' +
+      '<div class="act-total"><b>' + actNum(s.totalRecords) + '</b><span>个音频文件</span></div>' +
+      '<div class="act-readouts">' + actReadout('音色样本', actNum(s.voices), bytes(s.voiceBytes)) +
+      actReadout('合成音频', actNum(s.renders), bytes(s.renderBytes)) +
+      actReadout('合计占用', bytes(s.totalBytes), '数据库内的音频 BLOB') + '</div></div>' +
+      '<div class="act-storage"><div class="act-signal-head"><span>存储构成</span><span>' +
+      voicePct + '% 为音色样本</span></div><div class="act-storage-bar"><i style="width:' + voicePct +
+      '%"></i><b style="width:' + (100 - voicePct) + '%"></b></div>' +
+      '<div class="act-storage-legend"><span><i class="voice"></i>音色样本</span><span><i class="render"></i>合成音频</span></div>' +
+      '<p>这里的文件仍保存在本地数据库中。删除是不可撤销的，请确认用户已不再需要。</p></div></section>' +
+      '<div class="act-toolbar"><div class="act-range" role="group" aria-label="文件类型">' +
+      [['all', '全部'], ['voice', '音色样本'], ['render', '合成音频']].map(function (x) {
+        return '<button type="button" data-atype="' + x[0] + '" class="' +
+          (ACT.assets.type === x[0] ? 'on' : '') + '">' + x[1] + '</button>';
+      }).join('') + '</div>' +
+      '<div class="act-search"><input class="input" id="assetQ" value="' + esc(ACT.assets.q) +
+      '" placeholder="搜索音色 / 所有者 / 文本" aria-label="搜索本地文件"><button type="button" class="btn btn-ghost btn-sm" id="assetGo">' +
+      icon('search', 14) + '</button></div><span class="sp"></span>' +
+      '<button type="button" class="btn btn-quiet btn-sm" id="assetRefresh">' + icon('gauge', 14) + ' 刷新</button></div>' +
+      '<section class="act-stream-panel asset-panel"><div class="act-panel-head"><div><h3>音频文件</h3>' +
+      '<p>可试听、下载或删除；分页显示 ' + actNum(total) + ' 条</p></div><span class="sp"></span>' +
+      '<span class="act-count">' + actNum(total) + ' 条</span></div>' + rows +
+      '<div class="act-pager"><span>第 ' + page + ' / ' + pages + ' 页</span><span class="sp"></span>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="assetPrev"' +
+      (ACT.assets.offset <= 0 ? ' disabled' : '') + '>上一页</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="assetNext"' +
+      (ACT.assets.offset + ACT.assets.limit >= total ? ' disabled' : '') + '>下一页</button></div></section>' +
+      '<section class="act-parse-panel"><div class="act-panel-head"><div><h3>解析链接</h3>' +
+      '<p>最近 30 天，用户提交给解析能力的分享链接</p></div><span class="sp"></span>' +
+      '<button type="button" class="btn btn-quiet btn-sm" id="actParseAll">查看全部</button></div>' +
+      parseRows + '</section>';
+  }
+
+  function bindActFiles() {
+    $$('#adminContent [data-atype]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ACT.assets.type = b.getAttribute('data-atype');
+        ACT.assets.offset = 0;
+        loadActFiles().catch(function () {});
+      });
+    });
+    const q = $('#assetQ');
+    const search = function () {
+      ACT.assets.q = q.value.trim(); ACT.assets.offset = 0; loadActFiles().catch(function () {});
+    };
+    if (q) q.addEventListener('keydown', function (e) { if (e.key === 'Enter') search(); });
+    if ($('#assetGo')) $('#assetGo').addEventListener('click', search);
+    if ($('#assetRefresh')) $('#assetRefresh').addEventListener('click', function () { loadActFiles(); });
+    if ($('#assetPrev')) $('#assetPrev').addEventListener('click', function () {
+      ACT.assets.offset = Math.max(0, ACT.assets.offset - ACT.assets.limit); loadActFiles().catch(function () {});
+    });
+    if ($('#assetNext')) $('#assetNext').addEventListener('click', function () {
+      ACT.assets.offset += ACT.assets.limit; loadActFiles().catch(function () {});
+    });
+    if ($('#actParseAll')) $('#actParseAll').addEventListener('click', function () {
+      ACT.tab = 'stream'; ACT.days = 30; ACT.action = 'parse'; ACT.slug = ''; ACT.offset = 0;
+      viewActivity();
+    });
+    $$('#adminContent [data-copy-target]').forEach(function (b) {
+      b.addEventListener('click', function () { copy(b.getAttribute('data-copy-target')); });
+    });
+    $$('#adminContent [data-asset-del]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        const row = b.closest('[data-asset-id]');
+        const kind = row.getAttribute('data-asset-type');
+        const id = Number(row.getAttribute('data-asset-id'));
+        const name = row.querySelector('.asset-main b').textContent;
+        if (!confirm('确定永久删除「' + name + '」？删除后无法恢复。')) return;
+        b.disabled = true;
+        try {
+          await api.post('/api/admin/assets/delete', { type: kind, ids: [id] });
+          toast('文件已删除', 'ok');
+          loadActFiles().catch(function () {});
+        } catch (e) {
+          toast(e.message, 'err');
+          b.disabled = false;
+        }
+      });
+    });
+  }
+
+  // ---------- 黑名单 ----------
+  async function loadActBlocklist() {
+    const d = await api.get('/api/admin/blocklist');
+    ACT.blockList = d;
+    $('#actBody').innerHTML = actBlocklistHTML(d);
+    bindActBlocklist();
+  }
+
+  function actBlocklistHTML(d) {
+    const items = d.items || [];
+    const rows = items.length ? items.map(function (e) {
+      const expiry = e.expiresAt ? actFullTime(e.expiresAt) : '永久';
+      return '<div class="blk-row"><span class="blk-kind ' + e.kind + '">' + (e.kind === 'ip' ? 'IP' : '用户') +
+        '</span><div class="blk-main"><b class="mono">' + esc(e.value) + '</b><small>' +
+        (e.reason ? esc(e.reason) : '未填写原因') + '</small></div>' +
+        '<div class="blk-meta"><span>到期：' + esc(expiry) + '</span><span>操作人：' + esc(e.createdBy || '—') + '</span></div>' +
+        '<span class="tag blk-state ' + (e.active ? 'on' : 'off') + '">' + (e.active ? '生效中' : '已过期') + '</span>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-unblock="' + e.id + '">解除</button></div>';
+    }).join('') : '<div class="act-empty">' + icon('shield', 22) + '<b>拦截名单为空</b>' +
+      '<p>从行为详情里可以直接拉黑可疑 IP 或账号，也可以在上方手动添加。</p></div>';
+
+    return '<div class="blk-head"><div><div class="act-kicker"><span class="act-live"></span>访问控制</div>' +
+      '<h2>拦截名单</h2><p>按 IP 或账号限制访问。误封时可在这里解除，管理员账号不会被加入名单。</p></div>' +
+      '<div class="blk-counts"><div><b>' + actNum(d.activeIp) + '</b><span>生效 IP</span></div>' +
+      '<div><b>' + actNum(d.activeUser) + '</b><span>生效账号</span></div></div></div>' +
+      '<div class="blk-grid"><section class="blk-form panel"><div class="panel-head"><h3>新增拦截</h3></div>' +
+      '<div class="panel-body"><div class="field"><label>类型</label><div class="act-range blk-kind-switch">' +
+      '<button type="button" data-block-kind="ip" class="' + (ACT.blockKind === 'ip' ? 'on' : '') + '">IP / CIDR</button>' +
+      '<button type="button" data-block-kind="user" class="' + (ACT.blockKind === 'user' ? 'on' : '') + '">用户账号</button>' +
+      '</div></div><div class="field"><label>' + (ACT.blockKind === 'ip' ? 'IP 或 CIDR' : '用户名') + '</label>' +
+      '<input class="input mono" id="blkValue" placeholder="' + (ACT.blockKind === 'ip' ? '203.0.113.8 或 203.0.113.0/24' : '要限制的用户名') + '"></div>' +
+      '<div class="field"><label>原因</label><input class="input" id="blkReason" maxlength="200" placeholder="例如：异常高频调用 / 盗刷额度"></div>' +
+      '<div class="field"><label>有效期</label><select class="select" id="blkDuration">' +
+      '<option value="1">1 小时</option><option value="24" selected>24 小时</option>' +
+      '<option value="168">7 天</option><option value="720">30 天</option><option value="0">永久</option></select></div>' +
+      '<button type="button" class="btn btn-danger btn-block" id="blkAdd">加入黑名单</button>' +
+      '<p class="act-form-hint">用户拦截会阻止登录与账号相关接口；IP 拦截会阻止前台和公开 API，但保留后台入口。</p>' +
+      '</div></section><section class="blk-list panel"><div class="panel-head"><div><h3>当前名单</h3>' +
+      '<p class="panel-sub">' + actNum(items.length) + ' 条记录，含已过期条目</p></div><span class="sp"></span>' +
+      '<button type="button" class="btn btn-quiet btn-sm" id="blkRefresh">' + icon('gauge', 14) + ' 刷新</button></div>' +
+      rows + '</section></div>';
+  }
+
+  function bindActBlocklist() {
+    $$('#adminContent [data-block-kind]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ACT.blockKind = b.getAttribute('data-block-kind');
+        loadActBlocklist().catch(function () {});
+      });
+    });
+    if ($('#blkRefresh')) $('#blkRefresh').addEventListener('click', function () { loadActBlocklist().catch(function () {}); });
+    if ($('#blkAdd')) $('#blkAdd').addEventListener('click', async function () {
+      const value = $('#blkValue').value.trim();
+      if (!value) { toast(ACT.blockKind === 'ip' ? '请填写 IP 或 CIDR' : '请填写用户名', 'err'); return; }
+      const hours = Number($('#blkDuration').value || 0);
+      const btn = $('#blkAdd');
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 提交中';
+      try {
+        await api.post('/api/admin/blocklist', {
+          kind: ACT.blockKind,
+          value: value,
+          reason: $('#blkReason').value.trim(),
+          expiresAt: hours > 0 ? Math.floor(Date.now() / 1000) + hours * 3600 : 0
+        });
+        toast('已加入黑名单', 'ok');
+        loadActBlocklist().catch(function () {});
+      } catch (e) {
+        toast(e.message, 'err');
+        btn.disabled = false; btn.textContent = '加入黑名单';
+      }
+    });
+    $$('#adminContent [data-unblock]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        if (!confirm('确定解除这条黑名单？')) return;
+        b.disabled = true;
+        try {
+          await api.del('/api/admin/blocklist/' + b.getAttribute('data-unblock'));
+          toast('已解除', 'ok');
+          loadActBlocklist().catch(function () {});
+        } catch (e) {
+          toast(e.message, 'err');
+          b.disabled = false;
+        }
+      });
+    });
+  }
+
   // ============ 导入导出 ============
   function viewData() {
     $('#adminContent').innerHTML =
@@ -1614,7 +2303,8 @@
     ads: viewAds,
     tts: viewTTS,
     users: viewUsers,
-    logs: viewLogs,
+    activity: viewActivity,
+    logs: viewActivity,
     data: viewData
   };
 
@@ -1627,6 +2317,10 @@
 
   // ============ 启动 ============
   async function boot() {
+    $$('#adminNav a').forEach(function (a) {
+      const label = a.textContent.trim();
+      if (label) { a.setAttribute('aria-label', label); a.title = label; }
+    });
     $('#loginForm').addEventListener('submit', doLogin);
     $('#btnLogout').addEventListener('click', async function (e) {
       e.preventDefault();
