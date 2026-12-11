@@ -356,7 +356,14 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 			seen[l] = true
 			langs = append(langs, l)
 		}
-		presets = append(presets, store.FishVoicePreset{Name: name, RefID: strings.TrimSpace(p.RefID), Langs: langs})
+		desc := strings.TrimSpace(p.Desc)
+		if len([]rune(desc)) > 240 {
+			desc = string([]rune(desc)[:240])
+		}
+		presets = append(presets, store.FishVoicePreset{
+			Name: name, RefID: strings.TrimSpace(p.RefID), Desc: desc,
+			Hidden: p.Hidden, Langs: langs,
+		})
 		if len(presets) >= 100 {
 			break
 		}

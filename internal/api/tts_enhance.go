@@ -345,6 +345,11 @@ func (s *Server) handleAdminEnhanceTest(w http.ResponseWriter, r *http.Request) 
 type enhanceSynthRequest struct {
 	Text   string `json:"text"`
 	Target string `json:"target"`
+	// RefID / VoiceName 用于后台试跑时指定 FishAudio 音色；RefID 为空表示默认音色。
+	RefID     string `json:"refId,omitempty"`
+	VoiceName string `json:"voiceName,omitempty"`
+	// Voice 用于后台试跑时指定 MiMo 官方预置音色。
+	Voice string `json:"voice,omitempty"`
 }
 
 // handleAdminEnhanceSynth 把测试得到的带标签文本交给对应 TTS 合成，
@@ -382,22 +387,52 @@ func (s *Server) handleAdminEnhanceSynth(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusServiceUnavailable, "not_configured", "尚未配置 FishAudio API Key")
 			return
 		}
-		pv, _ := findFishPreset(cfg, "fish:preset:0")
+		refID := strings.TrimSpace(body.RefID)
+		if len([]rune(refID)) > 200 {
+			writeErr(w, http.StatusBadRequest, "bad_request", "音色 ID 过长")
+			return
+		}
+		name := strings.TrimSpace(body.VoiceName)
+		if name == "" {
+			name = "默认音色"
+		}
 		model = pickFishModel(cfg, "")
-		voice = "FishAudio · " + pv.Name
-		audio, err = s.fishClient(cfg).Synthesize(ctx, text, pv.RefID, model)
+		voice = "FishAudio · " + name
+		audio, err = s.fishClient(cfg).Synthesize(ctx, text, refID, model, 0)
 	case "mimo":
 		client, _ := s.ttsClient()
-		v := cfg.DefaultVoice
-		if strings.HasPrefix(v, "ref:") {
-			if rv, ok := tts.FindReferenceVoice(strings.TrimPrefix(v, "ref:")); ok && rv.Kind != "design" {
-				v = rv.Voice
-			} else {
-				v = ""
+		v := strings.TrimSpace(body.Voice)
+		label := v
+		if v != "" {
+			// 只接受内置的官方预置音色，避免任意字符串传给上游
+			valid := false
+			for _, rv := range tts.ReferenceVoices() {
+				if rv.Kind == tts.ModePreset && rv.Voice == v {
+					valid = true
+					label = rv.Name
+					break
+				}
+			}
+			if !valid {
+				writeErr(w, http.StatusBadRequest, "bad_voice", "未知的 MiMo 预置音色")
+				return
+			}
+		} else {
+			v = cfg.DefaultVoice
+			if strings.HasPrefix(v, "ref:") {
+				if rv, ok := tts.FindReferenceVoice(strings.TrimPrefix(v, "ref:")); ok && rv.Kind != tts.ModeDesign {
+					v = rv.Voice
+					label = rv.Name
+				} else {
+					v = ""
+				}
+			}
+			if label == "" {
+				label = v
 			}
 		}
 		model = mimoModelFor(cfg, tts.ModePreset)
-		voice = "MiMo · 预置 · " + v
+		voice = "MiMo · 预置 · " + label
 		audio, err = client.Synthesize(ctx, tts.SynthRequest{
 			Mode: tts.ModePreset, Voice: v, Text: text, MaxChars: cfg.MaxChars,
 		})

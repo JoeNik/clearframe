@@ -165,6 +165,10 @@ type LogEntry struct {
 type FishVoicePreset struct {
 	Name  string `json:"name"`
 	RefID string `json:"refId"` // FishAudio 模型 ID，空表示 FishAudio 默认音色
+	// Desc 音色介绍，拉取/手动添加时自动从 FishAudio 官网同步。
+	Desc string `json:"desc,omitempty"`
+	// Hidden 隐藏后不在前台音色目录出现，后台仍可管理。
+	Hidden bool `json:"hidden,omitempty"`
 	// Langs 该音色支持的语言标签（zh / zh-TW / nan 等）。
 	// 标注 nan（闽南语/台语）的音色，前台出现「转繁体朗读」开关：
 	// 闽南语模型对繁体文本发音更准。

@@ -1115,11 +1115,23 @@
     let enhEditingId = enhActiveId || (enhProviders[0] ? enhProviders[0].id : '');
     let enhModelCache = {};
     let enhModelRenderKey = '';
+    // 试跑音色下拉：MiMo 官方预置来自前台同一份音色目录
+    let mimoRefVoices = [];
+    try {
+      const refRes = await api.get('/api/tts/ref-voices');
+      mimoRefVoices = ((refRes && refRes.mimo && refRes.mimo.items) || [])
+        .filter(function (v) { return v.kind === 'preset' && v.voice; });
+    } catch (e) { /* 下拉是增强功能，加载失败不影响配置 */ }
     const fishModels = (f.models || []).join('\n');
     let presets = (f.presets || []).map(function (p) {
-      return { name: (p.name || '').trim(), refId: (p.refId || '').trim(), langs: (p.langs || []).slice() };
+      return {
+        name: (p.name || '').trim(), refId: (p.refId || '').trim(),
+        desc: (p.desc || '').trim(), hidden: !!p.hidden,
+        langs: (p.langs || []).slice()
+      };
     }).filter(function (p) { return p.name; });
     let presetDirty = false;
+    let presetSearch = '';
 
     // 语言标签（与后端 voiceLangWhitelist 对应）
     const VOICE_LANGS = [
@@ -1364,12 +1376,16 @@
       '<div class="fish-presets">' +
       '<div class="fish-presets-head"><h4>预置音色</h4><span class="tag" id="fishPresetCount">0</span>' +
       '<span class="fish-preset-dirty hidden" id="fishPresetDirty">有未保存的更改</span><span class="sp"></span>' +
+      '<button class="btn btn-ghost btn-xs" id="btnFishSyncInfo" type="button">同步官网信息</button>' +
       '<button class="btn btn-ghost btn-xs" id="btnFishBrowse" type="button">浏览公共音色库</button></div>' +
-      '<div class="field-hint" style="margin-bottom:9px">这里的音色会出现在前台「FishAudio 预置音色」分组。点击 ▶ 直接用默认模型试听，不写入合成记录。</div>' +
+      '<div class="fish-preset-tools">' +
+      '<input class="input" id="fishPresetSearch" placeholder="搜索名称、介绍或音色 ID" aria-label="搜索预置音色">' +
+      '<span class="field-hint" id="fishPresetFilter"></span></div>' +
+      '<div class="field-hint" style="margin-bottom:9px">这里的音色会出现在前台「FishAudio 预置音色」分组；眼睛按钮可隐藏，隐藏后仅后台可见。▶ 直接试听，不写入合成记录。</div>' +
       '<div class="fish-preset-list" id="fishPresetList"></div>' +
       '<details class="fish-manual"><summary>手动添加音色 ID</summary>' +
       '<div class="fish-manual-grid">' +
-      '<input class="input" id="fishManualName" placeholder="显示名称" maxlength="40">' +
+      '<input class="input" id="fishManualName" placeholder="显示名称（留空用官网名称）" maxlength="40">' +
       '<input class="input mono" id="fishManualId" placeholder="FishAudio 模型 ID">' +
       '<button class="btn btn-ghost btn-sm" id="btnFishManualAdd" type="button">添加</button>' +
       '</div>' +
@@ -1379,7 +1395,7 @@
           '<input type="checkbox" data-lang="' + x[0] + '"> ' + esc(x[1]) + '</label>';
       }).join('') +
       '</div>' +
-      '<div class="field-hint" style="margin-top:6px">ID 留空表示使用 FishAudio 默认音色。勾选语言后前台音色卡会显示语言标签，勾「闽南语」或「繁體」的用户合成时会出现「转繁体朗读」开关。</div></details>' +
+      '<div class="field-hint" style="margin-top:6px">只填音色 ID 也会自动同步官网的名称、介绍和支持语言。下方语言勾选仅在官网识别失败时作为兜底。ID 留空表示使用 FishAudio 默认音色。</div></details>' +
       '</div>' +
 
       '</div></div></div>' +
@@ -1447,8 +1463,25 @@
       '<div class="enhance-test-input">' +
       '<label for="enhanceTestText">测试文本</label>' +
       '<textarea class="textarea" id="enhanceTestText" rows="4" spellcheck="false">其实我早就知道了。只是没想到，你会亲口告诉我。</textarea>' +
+      '<div class="enhance-test-voice" id="enhanceTestVoiceRow">' +
+      '<label for="enhanceTestVoice">试听音色（FishAudio）</label>' +
+      '<select class="input" id="enhanceTestVoice">' +
+      '<option value="">FishAudio 默认音色</option>' +
+      presets.map(function (p) {
+        return '<option value="' + esc(p.refId) + '" data-name="' + esc(p.name) + '">' +
+          esc(p.name) + (p.hidden ? '（已隐藏）' : '') + '</option>';
+      }).join('') +
+      '</select></div>' +
+      '<div class="enhance-test-voice hidden" id="enhanceTestMimoVoiceRow">' +
+      '<label for="enhanceTestMimoVoice">试听音色（MiMo）</label>' +
+      '<select class="input" id="enhanceTestMimoVoice">' +
+      '<option value="">MiMo 默认预置音色</option>' +
+      mimoRefVoices.map(function (v) {
+        return '<option value="' + esc(v.voice) + '">' + esc(v.name) + '</option>';
+      }).join('') +
+      '</select></div>' +
       '<label class="switchline" style="margin-top:8px"><input type="checkbox" id="enhanceTestSynth" checked> <span>同时调用 TTS 合成试听</span></label>' +
-      '<div class="field-hint">使用当前 Tab 对应的声音供应商（FishAudio 默认音色 / MiMo 默认预置音色），不会写入合成记录。</div>' +
+      '<div class="field-hint">可选择要试听的具体音色；试听不会写入合成记录。</div>' +
       '</div>' +
       '<div class="enhance-test-result">' +
       '<div class="enhance-test-result-head"><span>AI 输出</span><span class="sp"></span><span id="enhanceTestMeta"></span></div>' +
@@ -1518,31 +1551,60 @@
     function renderPresets() {
       const list = $('#fishPresetList');
       if (!list) return;
-      let html = '<div class="fish-preset-row is-default">' +
-        '<button class="ref-play" data-pv="__default" type="button" title="试听默认音色">▶</button>' +
-        '<div class="fp-main"><div class="fp-name">默认音色 <span class="tag tag-accent">内置</span></div>' +
-        '<div class="fp-id">无需音色 ID，由 FishAudio 自动选择</div></div></div>';
+      const q = presetSearch.trim().toLowerCase();
+      const match = function (p) {
+        return !q || (p.name + ' ' + (p.desc || '') + ' ' + (p.refId || '')).toLowerCase().indexOf(q) >= 0;
+      };
+      let html = '';
+      let visible = 0;
+      if (!q) {
+        html += '<div class="fish-preset-row is-default">' +
+          '<button class="ref-play" data-pv="__default" type="button" title="试听默认音色">▶</button>' +
+          '<div class="fp-main"><div class="fp-name">默认音色 <span class="tag tag-accent">内置</span></div>' +
+          '<div class="fp-id">无需音色 ID，由 FishAudio 自动选择</div></div></div>';
+      }
       presets.forEach(function (p, i) {
+        if (!match(p)) return;
+        visible++;
         const langTags = (p.langs || []).map(function (l) {
-          return ' <span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '">' + esc(l) + '</span>';
+          return ' <span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '" title="支持 ' + esc(l) + '">' + esc(l) + '</span>';
         }).join('');
-        html += '<div class="fish-preset-row" data-i="' + i + '">' +
+        const meta = [];
+        if (p.desc) {
+          meta.push('<span class="fp-desc" title="' + esc(p.desc) + '">' + esc(p.desc) + '</span>');
+        }
+        meta.push('<span class="fp-id" title="' + esc(p.refId || '未填 ID') + '">' +
+          (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</span>');
+        html += '<div class="fish-preset-row' + (p.hidden ? ' is-hidden' : '') + '" data-i="' + i + '">' +
           '<button class="ref-play" data-pv="' + esc(p.refId) + '" type="button" title="试听">▶</button>' +
           '<div class="fp-main"><div class="fp-name">' + esc(p.name) +
+          (p.hidden ? ' <span class="tag tag-off">已隐藏</span>' : '') +
           (p.refId ? '' : ' <span class="tag">默认音色</span>') + langTags + '</div>' +
-          '<div class="fp-id">' + (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</div>' +
-          langToggleHTML('preset-' + i, p.langs) + '</div>' +
+          '<div class="fp-meta">' + meta.join('') + '</div>' +
+          '<div class="preset-langs-wrap hidden">' + langToggleHTML('preset-' + i, p.langs) + '</div></div>' +
           '<span class="fp-ops">' +
+          '<button class="iconbtn" data-plangs="' + i + '" type="button" title="编辑语言标签（已选 ' +
+            (p.langs || []).length + ' 个）">' + icon('globe', 12) + '</button>' +
+          '<button class="iconbtn" data-pup="' + i + '" type="button" title="上移"' +
+            (i === 0 ? ' disabled' : '') + '>↑</button>' +
+          '<button class="iconbtn" data-pdown="' + i + '" type="button" title="下移"' +
+            (i === presets.length - 1 ? ' disabled' : '') + '>↓</button>' +
           '<button class="iconbtn" data-pedit="' + i + '" type="button" title="重命名">' + icon('edit', 12) + '</button>' +
+          '<button class="iconbtn" data-phide="' + i + '" type="button" title="' +
+            (p.hidden ? '恢复前台显示' : '隐藏（前台不显示）') + '">' + icon('eye', 12) + '</button>' +
           '<button class="iconbtn danger" data-pdel="' + i + '" type="button" title="移除">' + icon('trash', 12) + '</button>' +
           '</span></div>';
       });
       if (!presets.length) {
         html += '<div class="fish-presets-empty">还没有自定义预置音色。<br>从公共音色库挑选，或手动填写模型 ID。</div>';
+      } else if (!visible && q) {
+        html += '<div class="fish-presets-empty">没有匹配「' + esc(presetSearch.trim()) + '」的音色。</div>';
       }
       list.innerHTML = html;
       const count = $('#fishPresetCount');
       if (count) count.textContent = (presets.length + 1) + ' 个';
+      const filter = $('#fishPresetFilter');
+      if (filter) filter.textContent = q ? '匹配 ' + visible + ' / ' + presets.length : '';
     }
 
     renderPresets();
@@ -1556,11 +1618,16 @@
       try {
         const r = await api.post('/api/admin/tts/fish-sync-langs', {});
         const items = (r && r.items) || {};
+        const descs = (r && r.descs) || {};
         let changed = false;
         presets.forEach(function (p) {
           const got = items[p.refId];
           if (got && got.length && !(p.langs || []).length) {
             p.langs = got.slice();
+            changed = true;
+          }
+          if (!p.desc && descs[p.refId]) {
+            p.desc = descs[p.refId];
             changed = true;
           }
         });
@@ -1695,6 +1762,10 @@
       $('#adminContent').querySelectorAll('[data-enh-pane]').forEach(function (p) {
         p.classList.toggle('hidden', p.getAttribute('data-enh-pane') !== tab);
       });
+      const voiceRow = $('#enhanceTestVoiceRow');
+      if (voiceRow) voiceRow.classList.toggle('hidden', tab !== 'fish');
+      const mimoRow = $('#enhanceTestMimoVoiceRow');
+      if (mimoRow) mimoRow.classList.toggle('hidden', tab !== 'mimo');
       syncEnhanceState();
     }
 
@@ -1828,7 +1899,15 @@
           if (synthOn && synthOn.checked) {
             enhTestBtn.innerHTML = '<span class="spinner"></span> 合成中';
             try {
-              const s = await api.post('/api/admin/tts/enhance/synth', { text: r.output, target: enhanceTab });
+              const voiceSel = $('#enhanceTestVoice');
+              const picked = voiceSel && enhanceTab === 'fish' ? voiceSel.selectedOptions[0] : null;
+              const mimoSel = $('#enhanceTestMimoVoice');
+              const s = await api.post('/api/admin/tts/enhance/synth', {
+                text: r.output, target: enhanceTab,
+                refId: picked ? voiceSel.value : '',
+                voiceName: picked ? (picked.getAttribute('data-name') || '') : '',
+                voice: enhanceTab === 'mimo' && mimoSel ? mimoSel.value : ''
+              });
               aEl.src = s.audio;
               aMeta.textContent = (s.ms || 0) + 'ms · ' + (s.voice || '') + ' · ' + (s.model || '') +
                 (s.duration ? ' · ' + (s.duration / 1000).toFixed(1) + 's' : '');
@@ -1850,13 +1929,41 @@
     }
     setEnhanceTab('fish');
 
-    // 预置列表：试听、重命名、移除
+    // 预置列表：试听、语言、排序、重命名、隐藏、移除
     const presetList = $('#fishPresetList');
     presetList.addEventListener('click', function (e) {
       const play = e.target.closest('[data-pv]');
       if (play) {
         const ref = play.getAttribute('data-pv');
         playFishPreview(play, ref === '__default' ? '' : ref);
+        return;
+      }
+      const langsBtn = e.target.closest('[data-plangs]');
+      if (langsBtn) {
+        const i = Number(langsBtn.getAttribute('data-plangs'));
+        const row = presetList.querySelector('.fish-preset-row[data-i="' + i + '"]');
+        const wrap = row && row.querySelector('.preset-langs-wrap');
+        if (wrap) wrap.classList.toggle('hidden');
+        return;
+      }
+      const move = function (i, j) {
+        if (j < 0 || j >= presets.length) return;
+        const tmp = presets[i];
+        presets[i] = presets[j];
+        presets[j] = tmp;
+        stopFishPreview();
+        renderPresets();
+        markPresetDirty();
+      };
+      const up = e.target.closest('[data-pup]');
+      if (up) {
+        move(Number(up.getAttribute('data-pup')), Number(up.getAttribute('data-pup')) - 1);
+        return;
+      }
+      const down = e.target.closest('[data-pdown]');
+      if (down) {
+        const i = Number(down.getAttribute('data-pdown'));
+        move(i, i + 1);
         return;
       }
       const edit = e.target.closest('[data-pedit]');
@@ -1872,6 +1979,17 @@
         markPresetDirty();
         return;
       }
+      const hide = e.target.closest('[data-phide]');
+      if (hide) {
+        const i = Number(hide.getAttribute('data-phide'));
+        const p = presets[i];
+        if (!p) return;
+        p.hidden = !p.hidden;
+        stopFishPreview();
+        renderPresets();
+        markPresetDirty();
+        return;
+      }
       const del = e.target.closest('[data-pdel]');
       if (del) {
         const i = Number(del.getAttribute('data-pdel'));
@@ -1882,6 +2000,47 @@
         markPresetDirty();
       }
     });
+    // 搜索：只过滤显示，不改动预置列表本身
+    const presetSearchEl = $('#fishPresetSearch');
+    if (presetSearchEl) {
+      presetSearchEl.addEventListener('input', function () {
+        presetSearch = presetSearchEl.value;
+        renderPresets();
+      });
+    }
+    // 同步官网信息：按已保存配置重新拉取语言、方言和音色介绍
+    const fishSyncInfoBtn = $('#btnFishSyncInfo');
+    if (fishSyncInfoBtn) {
+      fishSyncInfoBtn.addEventListener('click', async function () {
+        fishSyncInfoBtn.disabled = true;
+        const oldLabel = fishSyncInfoBtn.textContent;
+        fishSyncInfoBtn.innerHTML = '<span class="spinner"></span> 同步中';
+        try {
+          const r = await api.post('/api/admin/tts/fish-sync-langs', { force: true });
+          const items = (r && r.items) || {};
+          const descs = (r && r.descs) || {};
+          let changed = false;
+          presets.forEach(function (p) {
+            if (!p.refId) return;
+            if (items[p.refId] && items[p.refId].length) {
+              p.langs = items[p.refId].slice();
+              changed = true;
+            }
+            if (!p.desc && descs[p.refId]) {
+              p.desc = descs[p.refId];
+              changed = true;
+            }
+          });
+          if (changed) renderPresets();
+          toast('已同步 ' + (r.synced || 0) + ' 个音色' +
+            (r.failed ? '，' + r.failed + ' 个未取到官网信息' : ''), 'ok');
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+        fishSyncInfoBtn.disabled = false;
+        fishSyncInfoBtn.textContent = oldLabel;
+      });
+    }
     // 语言勾选：勾完立即写回内存并在名称旁显示标签
     presetList.addEventListener('change', function (e) {
       const box = e.target.closest('input[data-lang]');
@@ -1909,31 +2068,70 @@
       markPresetDirty();
     });
 
-    // 手动添加：适合已经知道模型 ID 的情况（含语言勾选）
+    // 手动添加：输入模型 ID 后自动从官网同步名称、介绍和语言；名称留空则用官网标题
     const manualBtn = $('#btnFishManualAdd');
     if (manualBtn) {
-      manualBtn.addEventListener('click', function () {
-        const name = $('#fishManualName').value.trim();
-        const refId = $('#fishManualId').value.trim();
-        if (!name) { toast('请填写显示名称', 'err'); return; }
+      manualBtn.addEventListener('click', async function () {
+        const nameEl = $('#fishManualName');
+        const idEl = $('#fishManualId');
+        let name = nameEl.value.trim();
+        const refId = idEl.value.trim();
         if (refId && presets.some(function (p) { return p.refId === refId; })) {
           toast('这个音色 ID 已经在列表里了');
           return;
         }
-        const langs = [];
+        if (!refId && !name) { toast('请填写显示名称或音色 ID', 'err'); return; }
         const manualWrap = $('#fishManualLangs');
+        const manualLangs = [];
         if (manualWrap) {
           manualWrap.querySelectorAll('input[data-lang]:checked').forEach(function (b) {
-            langs.push(b.getAttribute('data-lang'));
+            manualLangs.push(b.getAttribute('data-lang'));
           });
-          manualWrap.querySelectorAll('input[data-lang]').forEach(function (b) { b.checked = false; });
         }
-        presets.push({ name: name.slice(0, 40), refId: refId, langs: langs });
-        $('#fishManualName').value = '';
-        $('#fishManualId').value = '';
+        const resetManual = function () {
+          nameEl.value = '';
+          idEl.value = '';
+          if (manualWrap) {
+            manualWrap.querySelectorAll('input[data-lang]').forEach(function (b) { b.checked = false; });
+          }
+        };
+        if (!refId) {
+          presets.push({ name: name.slice(0, 40), refId: '', desc: '', hidden: false, langs: manualLangs });
+          resetManual();
+          renderPresets();
+          markPresetDirty();
+          toast('已加入预置音色，记得保存配置', 'ok');
+          return;
+        }
+        manualBtn.disabled = true;
+        const oldLabel = manualBtn.textContent;
+        manualBtn.innerHTML = '<span class="spinner"></span> 识别中';
+        let info = null;
+        try {
+          info = await api.get('/api/admin/tts/fish-model?id=' + encodeURIComponent(refId));
+        } catch (e) {
+          toast('官网信息获取失败：' + e.message + '，将按手动填写添加', 'err');
+        }
+        manualBtn.disabled = false;
+        manualBtn.textContent = oldLabel;
+        const officialTitle = info && (info.title || '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+        const displayName = (name || officialTitle || '').slice(0, 40);
+        if (!displayName) {
+          toast('没拿到官网名称，请手动填写显示名称后再添加', 'err');
+          return;
+        }
+        const langs = info && (info.langs || []).length ? info.langs.slice() : manualLangs;
+        presets.push({
+          name: displayName, refId: refId,
+          desc: (info && info.description) || '',
+          hidden: false, langs: langs
+        });
+        resetManual();
         renderPresets();
         markPresetDirty();
-        toast('已加入预置音色，记得保存配置', 'ok');
+        toast(info && officialTitle
+          ? '已自动同步官网名称、介绍和语言，记得保存配置'
+          : '已加入预置音色，记得保存配置', 'ok');
       });
     }
 
@@ -2023,7 +2221,10 @@
           defaultModel: fishRaw.defaultModel || '',
           taiwaneseLLM: !!fishRaw.taiwaneseLLM,
           presets: presets.map(function (p) {
-            return { name: p.name, refId: p.refId, langs: (p.langs || []).slice() };
+            return {
+              name: p.name, refId: p.refId, desc: p.desc || '',
+              hidden: !!p.hidden, langs: (p.langs || []).slice()
+            };
           })
         }),
         enhance: Object.assign({}, en, enhRaw, {
@@ -2216,6 +2417,8 @@
         presets.push({
           name: item.title.replace(/\|/g, ' ').trim().slice(0, 40),
           refId: item.id,
+          desc: (item.description || '').trim(),
+          hidden: false,
           langs: (item.languages || []).filter(function (l) {
             return VOICE_LANGS.some(function (x) { return x[0] === l; });
           })

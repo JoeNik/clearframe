@@ -18,6 +18,7 @@
     style: '',
     search: '',
     traditional: false,   // 合成前把简体文本转成繁体（闽南语音色更准）
+    speed: 1,             // FishAudio 语速倍率（0.5–2.0），MiMo 不支持
     enhanceOn: true,      // AI 情感标签，默认开启；管理员未配置时自动隐藏
     collapsed: loadCollapsedGroups()
   };
@@ -609,6 +610,7 @@
       format: 'wav',
       provider: state.provider,
       traditional: !!(isFish && state.traditional && traditionalUsable()),
+      speed: isFish ? Number(state.speed) || 1 : 0,
       enhance: !!(state.enhanceOn && enhanceUsable())
     };
     const sel = state.voice;
@@ -1026,6 +1028,7 @@
   function updateProviderUI() {
     const isFish = state.provider === 'fish';
     $('#fishModelRow').classList.toggle('hidden', !isFish);
+    $('#speedOpt').classList.toggle('hidden', !isFish);
     $('#styleField').classList.toggle('hidden', isFish);
     $('#customVoice').classList.toggle('hidden', isFish);
     updateKeyHint();
@@ -1592,6 +1595,19 @@
     });
     $('#btnRefreshVoices').addEventListener('click', loadVoices);
 
+    // 刷新预置音色与克隆音色：后台改完预置后不用整页刷新
+    const btnRefreshRefs = $('#btnRefreshRefs');
+    if (btnRefreshRefs) {
+      btnRefreshRefs.innerHTML = icon('refresh', 14);
+      btnRefreshRefs.addEventListener('click', async function () {
+        btnRefreshRefs.disabled = true;
+        await Promise.all([loadRefVoices(), loadVoices()]);
+        renderVoicePicker();
+        btnRefreshRefs.disabled = false;
+        toast('音色列表已刷新', 'ok');
+      });
+    }
+
     // 音色选择：卡片点击（事件委托绑在静态容器上）
     $('#refGroups').addEventListener('click', function (e) {
       if (e.target.closest('[data-open-clone]')) { openCloneDialog(); return; }
@@ -1665,6 +1681,18 @@
           toast('复制失败，请手动选择复制', 'err');
         });
       });
+    }
+
+    const speedRange = $('#speedRange');
+    if (speedRange) {
+      const syncSpeed = function () {
+        const v = parseFloat(speedRange.value) || 1;
+        state.speed = v;
+        const label = v.toFixed(2).replace(/0$/, '');
+        $('#speedVal').textContent = label + '×';
+      };
+      speedRange.addEventListener('input', syncSpeed);
+      syncSpeed();
     }
 
     $('#btnSynth').addEventListener('click', synthesize);

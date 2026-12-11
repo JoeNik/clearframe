@@ -52,13 +52,17 @@ func fishPresetVoices(t store.TTSConfig) []tts.ReferenceVoice {
 	}}
 	for i, p := range t.Fish.Presets {
 		name := strings.TrimSpace(p.Name)
-		if name == "" {
+		if name == "" || p.Hidden {
 			continue
+		}
+		desc := strings.TrimSpace(p.Desc)
+		if desc == "" {
+			desc = "FishAudio 预置音色"
 		}
 		out = append(out, tts.ReferenceVoice{
 			Key:  fmt.Sprintf("fish:preset:%d", i+1),
 			Kind: "fish", Name: name, RefID: strings.TrimSpace(p.RefID),
-			Desc:     "FishAudio 预置音色",
+			Desc:     desc,
 			Langs:    p.Langs,
 			Sentence: "你好，我是「" + name + "」，来自 FishAudio 音色库。希望这个声音适合你的视频。",
 		})
@@ -526,6 +530,17 @@ func hokkienVoiceName(name string) bool {
 	return false
 }
 
+// hokkienTags 公共音色的标签里是否明确标注了台语/闽南语。
+// 官方 languages 常把这类音色只标成 zh，标签才是可靠信号。
+func hokkienTags(tags []string) bool {
+	for _, t := range tags {
+		if hokkienVoiceName(t) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsLang(langs []string, lang string) bool {
 	for _, l := range langs {
 		if l == lang {
@@ -703,6 +718,8 @@ type synthBody struct {
 	// Traditional 为 true 时，合成前把简体文本转成繁体。
 	// 闽南语/台语音色对繁体文本发音更准，前台在支持 nan 的音色上展示此开关。
 	Traditional bool `json:"traditional,omitempty"`
+	// Speed 为 FishAudio 语速倍率（0.5–2.0），0 表示默认。MiMo 不支持数值语速。
+	Speed float64 `json:"speed,omitempty"`
 	// 前端可选择关闭本次 AI 标签增强；不传时按后台配置默认开启。
 	Enhance *bool `json:"enhance,omitempty"`
 }
@@ -952,7 +969,7 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 		cctx, cancel := context.WithTimeout(r.Context(),
 			time.Duration(cfg.TimeoutSec)*time.Second)
 		defer cancel()
-		return fc.Synthesize(cctx, body.Text, ref, model)
+		return fc.Synthesize(cctx, body.Text, ref, model, body.Speed)
 	}
 
 	audio, err := doSynth(refID)
@@ -1301,7 +1318,7 @@ func (s *Server) handleRefVoiceDemo(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 		defer cancel()
 		fc := s.fishClient(cfg)
-		audio, err := fc.Synthesize(ctx, v.Sentence, v.RefID, pickFishModel(cfg, ""))
+		audio, err := fc.Synthesize(ctx, v.Sentence, v.RefID, pickFishModel(cfg, ""), 0)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, "synth", err.Error())
 			return
@@ -1375,7 +1392,7 @@ func (s *Server) handleAdminFishDemo(w http.ResponseWriter, r *http.Request) {
 	fc := s.fishClient(cfg)
 	audio, err := fc.Synthesize(ctx,
 		"你好，这是一段 FishAudio 音色试听。听听这个声音是否适合你的内容。",
-		refID, pickFishModel(cfg, ""))
+		refID, pickFishModel(cfg, ""), 0)
 	if err != nil {
 		code := http.StatusBadGateway
 		if strings.Contains(err.Error(), "尚未配置") {
@@ -1405,11 +1422,63 @@ func (s *Server) handleAdminFishVoices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, "upstream", err.Error())
 		return
 	}
+	// 官方 languages 对台语/闽南语音色经常只标 zh：按名称补一个 nan，
+	// 加入预置后前台才会出现「台语化朗读」开关。
+	for i := range items {
+		if (hokkienVoiceName(items[i].Title) || hokkienTags(items[i].Tags)) &&
+			!containsLang(items[i].Languages, "nan") {
+			items[i].Languages = append(append([]string{}, items[i].Languages...), "nan")
+		}
+	}
 	writeOK(w, map[string]any{"items": items})
 }
 
-// handleAdminFishSyncLangs 自动识别 FishAudio 预置音色支持的语言并写回配置。
-// 默认只处理缺少标签的条目；force=true 时重新识别全部。识别失败或返回空语言时保留原值。
+// handleAdminFishModel 查询单个 FishAudio 模型的名称、介绍与支持语言。
+// 后台手动填写音色 ID 时自动补全，名称输入框留空即可直接用官网名称。
+func (s *Server) handleAdminFishModel(w http.ResponseWriter, r *http.Request) {
+	cfg := s.st.Settings().TTS
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, "bad_request", "缺少音色 ID")
+		return
+	}
+	if len([]rune(id)) > 200 {
+		writeErr(w, http.StatusBadRequest, "bad_request", "音色 ID 过长")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	info, err := s.fishClient(cfg).ModelInfo(ctx, id)
+	if err != nil {
+		code := http.StatusBadGateway
+		if strings.Contains(err.Error(), "尚未配置") {
+			code = http.StatusBadRequest
+		}
+		writeErr(w, code, "upstream", err.Error())
+		return
+	}
+	langs := make([]string, 0, len(info.Languages)+1)
+	seen := map[string]bool{}
+	for _, v := range info.Languages {
+		if n := normalizeFishLang(v); n != "" && !seen[n] {
+			seen[n] = true
+			langs = append(langs, n)
+		}
+	}
+	if (hokkienVoiceName(info.Title) || hokkienTags(info.Tags)) && !seen["nan"] {
+		langs = append(langs, "nan")
+	}
+	writeOK(w, map[string]any{
+		"id":          info.ID,
+		"title":       info.Title,
+		"description": info.Description,
+		"langs":       langs,
+	})
+}
+
+// handleAdminFishSyncLangs 同步 FishAudio 预置音色的官网信息（语言标签 + 介绍）。
+// 默认只处理缺少语言标签的条目；force=true 时重新识别全部语言，并补齐空白的音色介绍。
+// 识别失败或返回空语言时保留原值；已有显示名称不会被官网标题覆盖。
 func (s *Server) handleAdminFishSyncLangs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force  bool     `json:"force"`
@@ -1447,13 +1516,17 @@ func (s *Server) handleAdminFishSyncLangs(w http.ResponseWriter, r *http.Request
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		writeOK(w, map[string]any{"items": map[string][]string{}, "synced": 0, "failed": 0, "total": 0})
+		writeOK(w, map[string]any{
+			"items": map[string][]string{}, "descs": map[string]string{},
+			"synced": 0, "failed": 0, "total": 0,
+		})
 		return
 	}
 
 	type result struct {
 		id    string
 		langs []string
+		desc  string
 		err   error
 	}
 	results := make([]result, len(ids))
@@ -1467,25 +1540,29 @@ func (s *Server) handleAdminFishSyncLangs(w http.ResponseWriter, r *http.Request
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			raw, err := fc.ModelLanguages(ctx, id)
+			info, err := fc.ModelInfo(ctx, id)
 			if err != nil {
 				results[i] = result{id: id, err: err}
 				return
 			}
-			langs := make([]string, 0, len(raw))
+			langs := make([]string, 0, len(info.Languages)+1)
 			got := map[string]bool{}
-			for _, v := range raw {
+			for _, v := range info.Languages {
 				if n := normalizeFishLang(v); n != "" && !got[n] {
 					got[n] = true
 					langs = append(langs, n)
 				}
 			}
-			results[i] = result{id: id, langs: langs}
+			if (hokkienVoiceName(info.Title) || hokkienTags(info.Tags)) && !got["nan"] {
+				langs = append(langs, "nan")
+			}
+			results[i] = result{id: id, langs: langs, desc: strings.TrimSpace(info.Description)}
 		}(i, id)
 	}
 	wg.Wait()
 
 	found := map[string][]string{}
+	descs := map[string]string{}
 	failed := 0
 	for _, r := range results {
 		if r.err != nil {
@@ -1495,26 +1572,40 @@ func (s *Server) handleAdminFishSyncLangs(w http.ResponseWriter, r *http.Request
 		if len(r.langs) > 0 {
 			found[r.id] = r.langs
 		}
+		if r.desc != "" {
+			descs[r.id] = r.desc
+		}
 	}
 	synced := 0
-	if len(found) > 0 {
+	if len(found) > 0 || len(descs) > 0 {
 		_ = s.st.UpdateSettings(func(c *store.Settings) {
 			for i := range c.TTS.Fish.Presets {
-				id := strings.TrimSpace(c.TTS.Fish.Presets[i].RefID)
-				langs, ok := found[id]
-				if !ok {
-					continue
+				p := &c.TTS.Fish.Presets[i]
+				id := strings.TrimSpace(p.RefID)
+				changed := false
+				if langs, ok := found[id]; ok {
+					if hokkienVoiceName(p.Name) && !containsLang(langs, "nan") {
+						langs = append(langs, "nan")
+					}
+					p.Langs = langs
+					changed = true
 				}
-				if hokkienVoiceName(c.TTS.Fish.Presets[i].Name) && !containsLang(langs, "nan") {
-					langs = append(langs, "nan")
+				// 介绍只在空白时补，不覆盖管理员改过的文字。
+				if p.Desc == "" {
+					if d := descs[id]; d != "" {
+						p.Desc = d
+						changed = true
+					}
 				}
-				c.TTS.Fish.Presets[i].Langs = langs
-				synced++
+				if changed {
+					synced++
+				}
 			}
 		})
 	}
 	writeOK(w, map[string]any{
 		"items":  found,
+		"descs":  descs,
 		"synced": synced,
 		"failed": failed,
 		"total":  len(ids),

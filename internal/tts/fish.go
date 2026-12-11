@@ -126,8 +126,8 @@ func (c *FishClient) do(ctx context.Context, method, path string, body io.Reader
 }
 
 // Synthesize 合成语音。refID 为空时使用 FishAudio 默认音色；model 为请求头中的模型名。
-// 输出固定为 WAV。
-func (c *FishClient) Synthesize(ctx context.Context, text, refID, model string) ([]byte, error) {
+// speed 为语速倍率（0.5–2.0，0 或 1 表示默认语速）。输出固定为 WAV。
+func (c *FishClient) Synthesize(ctx context.Context, text, refID, model string, speed float64) ([]byte, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errors.New("合成文本不能为空")
@@ -139,6 +139,16 @@ func (c *FishClient) Synthesize(ctx context.Context, text, refID, model string) 
 	}
 	if refID != "" {
 		body["reference_id"] = refID
+	}
+	// FishAudio 通过 prosody.speed 控制语速；不传时服务端默认 1.0。
+	if speed > 0 && speed != 1 {
+		if speed < 0.5 {
+			speed = 0.5
+		}
+		if speed > 2 {
+			speed = 2
+		}
+		body["prosody"] = map[string]any{"speed": speed}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -485,21 +495,49 @@ func (c *FishClient) ListPublicVoices(ctx context.Context, q string, page int) (
 	return res, nil
 }
 
-// ModelLanguages 查询单个公共音色支持的语言代码（后台自动标注预置音色用）。
-func (c *FishClient) ModelLanguages(ctx context.Context, id string) ([]string, error) {
+// FishModelInfo 单个 FishAudio 模型详情。
+type FishModelInfo struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Languages   []string `json:"languages"`
+	Tags        []string `json:"tags"`
+}
+
+// ModelInfo 查询单个模型的名称、介绍、标签和支持语言（后台手动添加音色时自动补全）。
+func (c *FishClient) ModelInfo(ctx context.Context, id string) (FishModelInfo, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, errors.New("缺少音色 ID")
+		return FishModelInfo{}, errors.New("缺少音色 ID")
 	}
 	payload, err := c.do(ctx, http.MethodGet, "/model/"+url.PathEscape(id), nil, "", nil)
 	if err != nil {
-		return nil, err
+		return FishModelInfo{}, err
 	}
 	var out struct {
-		Languages []string `json:"languages"`
+		ID          string   `json:"_id"`
+		Title       string   `json:"title"`
+		Description string   `json:"description"`
+		Languages   []string `json:"languages"`
+		Tags        []string `json:"tags"`
 	}
 	if err := json.Unmarshal(payload, &out); err != nil {
-		return nil, errors.New("FishAudio 音色详情返回了无法解析的内容")
+		return FishModelInfo{}, errors.New("FishAudio 音色详情返回了无法解析的内容")
 	}
-	return out.Languages, nil
+	if out.ID == "" {
+		out.ID = id
+	}
+	return FishModelInfo{
+		ID: out.ID, Title: out.Title, Description: out.Description,
+		Languages: out.Languages, Tags: out.Tags,
+	}, nil
+}
+
+// ModelLanguages 查询单个公共音色支持的语言代码（后台自动标注预置音色用）。
+func (c *FishClient) ModelLanguages(ctx context.Context, id string) ([]string, error) {
+	info, err := c.ModelInfo(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return info.Languages, nil
 }

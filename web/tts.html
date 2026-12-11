@@ -34,6 +34,7 @@
           <div class="tabs" id="providerTabs"></div>
           <span class="provider-label hidden" id="providerLabel"></span>
           <span class="sp"></span>
+          <button class="iconbtn rail-refresh" id="btnRefreshRefs" type="button" title="重新拉取音色列表" aria-label="刷新音色列表"></button>
           <span class="rail-count" id="railCount"></span>
         </div>
         <div class="rail-model hidden" id="fishModelRow">
@@ -97,6 +98,10 @@
           <div class="composer-opts">
             <label class="switchline"><input type="checkbox" id="batchMode"> 按行批量</label>
             <span class="field-hint" id="batchHint">长文本会按标点分段合成后拼接</span>
+            <label class="switchline speed-opt hidden" id="speedOpt" title="合成语速，1.0 为正常；FishAudio 支持 0.5–2.0 倍">
+              语速 <input type="range" id="speedRange" min="0.5" max="2" step="0.05" value="1">
+              <b class="speed-val" id="speedVal">1.0×</b>
+            </label>
             <label class="switchline trad-opt hidden" id="tradOpt" title="先转台湾繁体，再用台语词改写；FishAudio 闽南语音色会更接近台语发音">
               <input type="checkbox" id="tradMode"> 台語化朗讀
             </label>
