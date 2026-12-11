@@ -183,12 +183,15 @@ func maskedSettings(c store.Settings) store.Settings {
 	c.DouyinSidecarKey = maskSecret(c.DouyinSidecarKey)
 	c.SMTPPass = maskSecret(c.SMTPPass)
 	c.TTS.APIKey = maskSecret(c.TTS.APIKey)
-	for i := range c.TTS.Fish.Presets {
-		// 预置音色不含密钥，跳过
-		_ = i
-	}
-	for i := range c.TTS.Enhance.Providers {
-		c.TTS.Enhance.Providers[i].APIKey = maskSecret(c.TTS.Enhance.Providers[i].APIKey)
+	// Providers 是切片：值拷贝只复制了 header，直接改元素会污染 Store 内存里的真实
+	// 密钥，之后任何一次保存都会把掩码写进数据库。这里先复制一份再脱敏。
+	if len(c.TTS.Enhance.Providers) > 0 {
+		providers := make([]store.TTSAIProvider, len(c.TTS.Enhance.Providers))
+		copy(providers, c.TTS.Enhance.Providers)
+		for i := range providers {
+			providers[i].APIKey = maskSecret(providers[i].APIKey)
+		}
+		c.TTS.Enhance.Providers = providers
 	}
 	return c
 }

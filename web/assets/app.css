@@ -2246,33 +2246,44 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
 .fish-presets-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .fish-presets-head h4 { font-size: 13px; font-weight: 650; }
 .fish-presets-head .sp { flex: 1; }
-.fish-preset-list { display: flex; flex-direction: column; gap: 6px; max-height: 268px; overflow-y: auto; padding-right: 2px; }
+.fish-preset-list { display: flex; flex-direction: column; gap: 5px; max-height: min(56vh, 520px); overflow-y: auto; padding-right: 2px; }
 .fish-preset-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  display: flex; align-items: flex-start; gap: 9px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
 }
 .fish-preset-row.is-default { background: rgba(12, 20, 15, 0.018); }
-.fish-preset-row .ref-play { width: 26px; height: 26px; font-size: 9px; }
-.fish-preset-row .fp-main { flex: 1; min-width: 0; }
-.fish-preset-row .fp-name { display: flex; align-items: center; gap: 6px; font-size: 12.5px; flex-wrap: wrap; }
-.fish-preset-row .fp-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin-top: 1px; }
+.fish-preset-row .ref-play { width: 26px; height: 26px; font-size: 9px; flex: none; margin-top: 1px; }
+.fish-preset-row .fp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fish-preset-row .fp-name { display: flex; align-items: center; gap: 6px; font-size: 12.5px; min-width: 0; }
+.fish-preset-row .fp-name .tag { flex: none; }
+.fish-preset-row .fp-title {
+  min-width: 0; max-width: 100%; font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .fish-preset-row .fp-desc {
-  flex: 1; min-width: 0; font-size: 11px; color: var(--text-3);
+  font-size: 11.5px; color: var(--text-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .fish-preset-row .fp-id {
-  flex: none; max-width: 52%; font-family: var(--mono); font-size: 10px; color: var(--text-3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0;
+  font-family: var(--mono); font-size: 10px; color: var(--text-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.fish-preset-row.is-hidden { opacity: .58; border-style: dashed; }
-.fish-preset-row .fp-ops { display: flex; gap: 2px; flex: none; }
-.fish-preset-row .fp-ops .iconbtn { width: 21px; height: 21px; font-size: 10px; }
-.fish-preset-row .fp-ops .iconbtn:disabled { opacity: .3; cursor: default; }
-.preset-langs-wrap { border-top: 1px dashed var(--line-2); margin-top: 6px; padding-top: 6px; }
+.fish-preset-row .fp-langcount { font-variant-numeric: tabular-nums; }
+.fish-preset-row.is-hidden { opacity: .62; border-left: 2px solid var(--amber); padding-left: 8px; }
+.fish-preset-row .fp-ops {
+  display: flex; gap: 2px; flex: none;
+  opacity: .5; transition: opacity .12s ease;
+}
+.fish-preset-row:hover .fp-ops, .fish-preset-row:focus-within .fp-ops { opacity: 1; }
+.fish-preset-row .fp-ops .iconbtn { width: 22px; height: 22px; }
+.fish-preset-row .fp-ops .iconbtn:disabled { opacity: .25; cursor: default; }
+@media (hover: none) { .fish-preset-row .fp-ops { opacity: .85; } }
+.preset-langs-wrap { border-top: 1px dashed var(--line-2); margin-top: 5px; padding-top: 6px; }
 .preset-langs-wrap .preset-langs { margin-top: 0; }
-.fish-preset-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.fish-preset-tools .input { flex: 1; height: 32px; font-size: 12.5px; }
+.fish-preset-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.fish-preset-tools .input { flex: 1; min-width: 160px; height: 32px; font-size: 12.5px; }
 .fish-preset-tools .field-hint { flex: none; white-space: nowrap; }
+.fish-preset-tools .sp { margin-left: auto; }
 .enhance-test-voice { margin-top: 10px; }
 .enhance-test-voice label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 5px; }
 .enhance-test-voice .input { width: 100%; height: 34px; font-size: 12.5px; }

@@ -42,7 +42,9 @@
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
     wave: '<path d="M4 12h2"/><path d="M8 8v8"/><path d="M12 5v14"/><path d="M16 9v6"/><path d="M20 11v2"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18a13.5 13.5 0 0 1 0-18Z"/>',
-    refresh: '<path d="M20 4v6h-6"/><path d="M4 20v-6h6"/><path d="M5.5 9a7 7 0 0 1 12-2.5L20 10"/><path d="M18.5 15a7 7 0 0 1-12 2.5L4 14"/>'
+    refresh: '<path d="M20 4v6h-6"/><path d="M4 20v-6h6"/><path d="M5.5 9a7 7 0 0 1 12-2.5L20 10"/><path d="M18.5 15a7 7 0 0 1-12 2.5L4 14"/>',
+    chevronUp: '<path d="m6 14 6-6 6 6"/>',
+    chevronDown: '<path d="m6 10 6 6 6-6"/>'
   };
 
   function icon(name, size) {

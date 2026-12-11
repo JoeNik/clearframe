@@ -1375,12 +1375,12 @@
 
       '<div class="fish-presets">' +
       '<div class="fish-presets-head"><h4>预置音色</h4><span class="tag" id="fishPresetCount">0</span>' +
-      '<span class="fish-preset-dirty hidden" id="fishPresetDirty">有未保存的更改</span><span class="sp"></span>' +
-      '<button class="btn btn-ghost btn-xs" id="btnFishSyncInfo" type="button">同步官网信息</button>' +
-      '<button class="btn btn-ghost btn-xs" id="btnFishBrowse" type="button">浏览公共音色库</button></div>' +
+      '<span class="fish-preset-dirty hidden" id="fishPresetDirty">有未保存的更改</span></div>' +
       '<div class="fish-preset-tools">' +
       '<input class="input" id="fishPresetSearch" placeholder="搜索名称、介绍或音色 ID" aria-label="搜索预置音色">' +
-      '<span class="field-hint" id="fishPresetFilter"></span></div>' +
+      '<span class="field-hint" id="fishPresetFilter"></span><span class="sp"></span>' +
+      '<button class="btn btn-ghost btn-xs" id="btnFishSyncInfo" type="button">同步官网信息</button>' +
+      '<button class="btn btn-ghost btn-xs" id="btnFishBrowse" type="button">浏览公共音色库</button></div>' +
       '<div class="field-hint" style="margin-bottom:9px">这里的音色会出现在前台「FishAudio 预置音色」分组；眼睛按钮可隐藏，隐藏后仅后台可见。▶ 直接试听，不写入合成记录。</div>' +
       '<div class="fish-preset-list" id="fishPresetList"></div>' +
       '<details class="fish-manual"><summary>手动添加音色 ID</summary>' +
@@ -1464,16 +1464,10 @@
       '<label for="enhanceTestText">测试文本</label>' +
       '<textarea class="textarea" id="enhanceTestText" rows="4" spellcheck="false">其实我早就知道了。只是没想到，你会亲口告诉我。</textarea>' +
       '<div class="enhance-test-voice" id="enhanceTestVoiceRow">' +
-      '<label for="enhanceTestVoice">试听音色（FishAudio）</label>' +
-      '<select class="input" id="enhanceTestVoice">' +
-      '<option value="">FishAudio 默认音色</option>' +
-      presets.map(function (p) {
-        return '<option value="' + esc(p.refId) + '" data-name="' + esc(p.name) + '">' +
-          esc(p.name) + (p.hidden ? '（已隐藏）' : '') + '</option>';
-      }).join('') +
-      '</select></div>' +
+      '<label for="enhanceTestVoice">试听音色</label>' +
+      '<select class="input" id="enhanceTestVoice"><option value="">FishAudio 默认音色</option></select></div>' +
       '<div class="enhance-test-voice hidden" id="enhanceTestMimoVoiceRow">' +
-      '<label for="enhanceTestMimoVoice">试听音色（MiMo）</label>' +
+      '<label for="enhanceTestMimoVoice">试听音色</label>' +
       '<select class="input" id="enhanceTestMimoVoice">' +
       '<option value="">MiMo 默认预置音色</option>' +
       mimoRefVoices.map(function (v) {
@@ -1560,35 +1554,33 @@
       if (!q) {
         html += '<div class="fish-preset-row is-default">' +
           '<button class="ref-play" data-pv="__default" type="button" title="试听默认音色">▶</button>' +
-          '<div class="fp-main"><div class="fp-name">默认音色 <span class="tag tag-accent">内置</span></div>' +
-          '<div class="fp-id">无需音色 ID，由 FishAudio 自动选择</div></div></div>';
+          '<div class="fp-main"><div class="fp-name"><span class="fp-title">默认音色</span>' +
+          '<span class="tag tag-accent">内置</span></div>' +
+          '<div class="fp-desc">无需音色 ID，由 FishAudio 自动选择</div></div></div>';
       }
       presets.forEach(function (p, i) {
         if (!match(p)) return;
         visible++;
-        const langTags = (p.langs || []).map(function (l) {
-          return ' <span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '" title="支持 ' + esc(l) + '">' + esc(l) + '</span>';
-        }).join('');
-        const meta = [];
-        if (p.desc) {
-          meta.push('<span class="fp-desc" title="' + esc(p.desc) + '">' + esc(p.desc) + '</span>');
-        }
-        meta.push('<span class="fp-id" title="' + esc(p.refId || '未填 ID') + '">' +
-          (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</span>');
+        const langCount = (p.langs || []).length;
         html += '<div class="fish-preset-row' + (p.hidden ? ' is-hidden' : '') + '" data-i="' + i + '">' +
           '<button class="ref-play" data-pv="' + esc(p.refId) + '" type="button" title="试听">▶</button>' +
-          '<div class="fp-main"><div class="fp-name">' + esc(p.name) +
-          (p.hidden ? ' <span class="tag tag-off">已隐藏</span>' : '') +
-          (p.refId ? '' : ' <span class="tag">默认音色</span>') + langTags + '</div>' +
-          '<div class="fp-meta">' + meta.join('') + '</div>' +
+          '<div class="fp-main">' +
+          '<div class="fp-name"><span class="fp-title" title="' + esc(p.name) + '">' + esc(p.name) + '</span>' +
+          (p.hidden ? '<span class="tag tag-off">已隐藏</span>' : '') +
+          (p.refId ? '' : '<span class="tag">默认音色</span>') +
+          (langCount ? '<span class="tag fp-langcount" title="支持 ' + esc((p.langs || []).join(' / ')) + '">' +
+            langCount + ' 语言</span>' : '') + '</div>' +
+          (p.desc ? '<div class="fp-desc" title="' + esc(p.desc) + '">' + esc(p.desc) + '</div>' : '') +
+          '<div class="fp-id" title="' + esc(p.refId || '未填 ID') + '">' +
+            (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</div>' +
           '<div class="preset-langs-wrap hidden">' + langToggleHTML('preset-' + i, p.langs) + '</div></div>' +
           '<span class="fp-ops">' +
-          '<button class="iconbtn" data-plangs="' + i + '" type="button" title="编辑语言标签（已选 ' +
-            (p.langs || []).length + ' 个）">' + icon('globe', 12) + '</button>' +
           '<button class="iconbtn" data-pup="' + i + '" type="button" title="上移"' +
-            (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            (i === 0 ? ' disabled' : '') + '>' + icon('chevronUp', 12) + '</button>' +
           '<button class="iconbtn" data-pdown="' + i + '" type="button" title="下移"' +
-            (i === presets.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            (i === presets.length - 1 ? ' disabled' : '') + '>' + icon('chevronDown', 12) + '</button>' +
+          '<button class="iconbtn" data-plangs="' + i + '" type="button" title="编辑语言标签（已选 ' +
+            langCount + ' 个）">' + icon('globe', 12) + '</button>' +
           '<button class="iconbtn" data-pedit="' + i + '" type="button" title="重命名">' + icon('edit', 12) + '</button>' +
           '<button class="iconbtn" data-phide="' + i + '" type="button" title="' +
             (p.hidden ? '恢复前台显示' : '隐藏（前台不显示）') + '">' + icon('eye', 12) + '</button>' +
@@ -1605,6 +1597,21 @@
       if (count) count.textContent = (presets.length + 1) + ' 个';
       const filter = $('#fishPresetFilter');
       if (filter) filter.textContent = q ? '匹配 ' + visible + ' / ' + presets.length : '';
+      syncTestVoiceOptions();
+    }
+
+    // 试跑音色下拉跟随预置列表变化：新增、删除、改名、隐藏、排序后都重建选项
+    function syncTestVoiceOptions() {
+      const sel = $('#enhanceTestVoice');
+      if (!sel) return;
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">FishAudio 默认音色</option>' +
+        presets.filter(function (p) { return p.refId; }).map(function (p) {
+          return '<option value="' + esc(p.refId) + '" data-name="' + esc(p.name) + '">' +
+            esc(p.name) + (p.hidden ? '（已隐藏）' : '') + '</option>';
+        }).join('');
+      const still = Array.prototype.some.call(sel.options, function (o) { return o.value === cur; });
+      sel.value = still ? cur : '';
     }
 
     renderPresets();

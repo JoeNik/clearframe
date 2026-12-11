@@ -229,8 +229,10 @@ func normalizePostedProvider(p store.TTSAIProvider) (store.TTSAIProvider, bool) 
 
 func (s *Server) postedEnhanceProvider(p store.TTSAIProvider) store.TTSAIProvider {
 	p, hadID := normalizePostedProvider(p)
-	if strings.TrimSpace(p.APIKey) == "" && hadID {
-		// 表单没有重新输入 Key 时，测试/拉模型沿用已保存的同 ID 供应商 Key。
+	key := strings.TrimSpace(p.APIKey)
+	// 设置页回显的是脱敏 Key（如 abcd****wxyz），不能拿它直接调上游；
+	// 按未填写处理，沿用已保存的同 ID 供应商 Key。
+	if (key == "" || strings.Contains(key, "****")) && hadID {
 		if stored, ok := s.st.Settings().TTS.Enhance.ProviderByID(p.ID); ok {
 			p.APIKey = stored.APIKey
 		}
@@ -259,6 +261,9 @@ func validatePostedConnection(p store.TTSAIProvider) error {
 	}
 	if strings.TrimSpace(p.APIKey) == "" {
 		return errors.New("请先填写 API Key；免鉴权网关可填任意占位值")
+	}
+	if strings.Contains(p.APIKey, "****") {
+		return errors.New("当前显示的是脱敏 API Key，请先保存供应商配置或重新输入 Key 再测试")
 	}
 	return nil
 }
