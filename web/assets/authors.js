@@ -2,7 +2,7 @@
    支持增量刷新（只拉新作品）与多选分批深查（播放量等）。 */
 (function () {
   'use strict';
-  const { $, icon, esc, api, toast, renderHeader, renderFooter, renderAds, timeAgo } = window.UI;
+  const { $, $$, icon, esc, safeHref, api, toast, renderHeader, renderFooter, renderAds, timeAgo } = window.UI;
   const num = window.RENDER.num;
   const PAGE_SIZE = 50;
 
@@ -54,6 +54,25 @@
       return;
     }
     await loadAuthors();
+
+    // 深链接 ?author=ID：直接进入详情（替换当前条目，不额外压栈）
+    const deep = Number(new URLSearchParams(location.search).get('author'));
+    if (deep && state.authors.some(function (a) { return a.id === deep; })) {
+      history.replaceState({ author: deep }, '', '?author=' + deep);
+      await openAuthor(deep, 1, true);
+    }
+
+    window.addEventListener('popstate', function (ev) {
+      const id = ev.state && ev.state.author;
+      if (id && state.authors.some(function (a) { return a.id === id; })) {
+        openAuthor(id, 1, true);
+      } else {
+        state.current = null;
+        state.selected.clear();
+        renderList();
+      }
+      window.scrollTo(0, 0);
+    });
   }
 
   // ---------- 作者列表 ----------
@@ -193,8 +212,12 @@
 
   // ---------- 作品管理（详情） ----------
 
-  async function openAuthor(id, page) {
+  async function openAuthor(id, page, fromPop) {
     state.current = state.authors.find(function (a) { return a.id === id; }) || null;
+    // 详情页入历史栈：浏览器返回 / 手机侧滑先回到作者列表，而不是离开页面
+    if (state.current && !fromPop && !(history.state && history.state.author === id)) {
+      history.pushState({ author: id }, '', '?author=' + id);
+    }
     state.page = page || 1;
     state.selected.clear();
     await loadVideos();
@@ -256,7 +279,12 @@
           '「趋势」在新页打开该作品的播放 / 互动逐日数据。</div>' +
       '</div></div>';
 
-    $('#backBtn').addEventListener('click', renderList);
+    $('#backBtn').addEventListener('click', function () {
+      if (history.state && history.state.author) { history.back(); return; }
+      state.current = null;
+      history.replaceState(null, '', location.pathname);
+      renderList();
+    });
     $('#refreshBtn').addEventListener('click', function () { refreshAuthor(a.id, $('#refreshBtn')); });
     $('#prevBtn').addEventListener('click', function () { if (state.page > 1) openAuthor(a.id, state.page - 1); });
     $('#nextBtn').addEventListener('click', function () { openAuthor(a.id, state.page + 1); });
@@ -301,7 +329,7 @@
         '<td class="vt-r">' + num(v.collectCount) + '</td>' +
         '<td class="vt-r vt-act">' +
           '<a class="btn btn-ghost btn-sm" href="/cap/dytj?id=' + encodeURIComponent(v.awemeId) + '" target="_blank" rel="noopener">趋势</a>' +
-          '<a class="btn btn-ghost btn-sm" href="' + esc(v.url) + '" target="_blank" rel="noopener">原链</a>' +
+          '<a class="btn btn-ghost btn-sm" href="' + esc(safeHref(v.url)) + '" target="_blank" rel="noopener">原链</a>' +
         '</td></tr>';
     }).join('');
 

@@ -328,6 +328,9 @@ func (s *Store) migrate() error {
 		{"voices", "fish_model_id", "TEXT NOT NULL DEFAULT ''"},
 		// 管理员发布的公共克隆音色：发布后所有用户都能在目录里看到
 		{"voices", "published", "INTEGER NOT NULL DEFAULT 0"},
+		// 音色支持的语言标签（JSON 数组，如 ["zh","nan"]）：
+		// 用户保存时勾选、管理端可改；nan（闽南语）音色前台会出现「转繁体朗读」
+		{"voices", "langs", "TEXT NOT NULL DEFAULT ''"},
 		// 合成记录使用的模型：文件名与记录标题按「音色 + 模型」展示
 		{"renders", "model", "TEXT NOT NULL DEFAULT ''"},
 		// 上游同步发现的新接口：首次发现时间与管理员适配状态
@@ -373,9 +376,39 @@ func (s *Store) loadSettings() error {
 		return err
 	}
 	cfg := DefaultSettings()
+	// 1) 修复历史脏键：早期版本把 IstTokens 的 JSON tag 错写成了占位符字符串
+	//    （形如 "{{...}}"），Token 值存在这个异常键名下。启动时迁移到 istTokens，
+	//    并把清理后的 JSON 立即回写，避免后台保存遇到未知字段整单被拒。
+	savedKeys := map[string]json.RawMessage{}
+	migrated := false
+	if json.Unmarshal([]byte(raw), &savedKeys) == nil {
+		for k, v := range savedKeys {
+			if strings.HasPrefix(k, "{{") && strings.Contains(k, "SECRET") {
+				if _, exists := savedKeys["istTokens"]; !exists {
+					savedKeys["istTokens"] = v
+				}
+				delete(savedKeys, k)
+				migrated = true
+			}
+		}
+		if migrated {
+			if b, err := json.Marshal(savedKeys); err == nil {
+				raw = string(b)
+				_, _ = s.db.Exec(`UPDATE settings SET json = ? WHERE id = 1`, raw)
+			}
+		}
+	}
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		// 配置损坏时回落到默认值，避免整个服务起不来
 		cfg = DefaultSettings()
+	}
+	// 2) 后加的布尔开关无法从零值区分「未配置」与「已关闭」：
+	//    老配置里没有这些键时按出厂默认（开启）处理，避免升级后能力被整体下线。
+	if _, ok := savedKeys["istEnabled"]; !ok {
+		cfg.IstEnabled = true
+	}
+	if _, ok := savedKeys["upstreamEnabled"]; !ok {
+		cfg.UpstreamEnabled = true
 	}
 	// 补齐可能缺失的字段
 	def := DefaultSettings()

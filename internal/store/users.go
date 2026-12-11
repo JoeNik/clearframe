@@ -5,10 +5,47 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 )
+
+// voiceLangs 读写 voices.langs（JSON 数组字符串）。
+func decodeVoiceLangs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var out []string
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return nil
+	}
+	clean := out[:0]
+	for _, l := range out {
+		if l = strings.TrimSpace(l); l != "" {
+			clean = append(clean, l)
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	return clean
+}
+
+func encodeVoiceLangs(langs []string) string {
+	clean := make([]string, 0, len(langs))
+	for _, l := range langs {
+		if l = strings.TrimSpace(l); l != "" {
+			clean = append(clean, l)
+		}
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(clean)
+	return string(raw)
+}
 
 // ---------- users ----------
 
@@ -256,8 +293,9 @@ func (s *Store) PurgeSessions() {
 // CreateVoice 保存音色样本
 func (s *Store) CreateVoice(v Voice, audio []byte) (Voice, error) {
 	now := time.Now()
-	res, err := s.db.Exec(`INSERT INTO voices(name, owner, mime, size, duration_ms, source, note, audio, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?)`, v.Name, v.Owner, v.Mime, len(audio), v.DurationMs, v.Source, v.Note, audio, now.Unix())
+	res, err := s.db.Exec(`INSERT INTO voices(name, owner, mime, size, duration_ms, source, note, langs, audio, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, v.Name, v.Owner, v.Mime, len(audio), v.DurationMs, v.Source, v.Note,
+		encodeVoiceLangs(v.Langs), audio, now.Unix())
 	if err != nil {
 		return v, err
 	}
@@ -270,7 +308,7 @@ func (s *Store) CreateVoice(v Voice, audio []byte) (Voice, error) {
 
 // ListVoices 列出音色（owner 为空表示全部）
 func (s *Store) ListVoices(owner string, limit int) ([]Voice, error) {
-	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, created_at,
+	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, langs, created_at,
 		CASE WHEN audio IS NULL OR length(audio) = 0 THEN 0 ELSE 1 END FROM voices`
 	args := []any{}
 	if owner != "" {
@@ -292,11 +330,13 @@ func (s *Store) ListVoices(owner string, limit int) ([]Voice, error) {
 		var v Voice
 		var created int64
 		var published, has int
+		var langs string
 		if err := rows.Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs,
-			&v.Source, &v.Note, &v.FishModelID, &published, &created, &has); err != nil {
+			&v.Source, &v.Note, &v.FishModelID, &published, &langs, &created, &has); err != nil {
 			return nil, err
 		}
 		v.Published = published == 1
+		v.Langs = decodeVoiceLangs(langs)
 		v.CreatedAt = time.Unix(created, 0)
 		v.HasAudio = has == 1
 		out = append(out, v)
@@ -306,7 +346,7 @@ func (s *Store) ListVoices(owner string, limit int) ([]Voice, error) {
 
 // ListAvailableVoices 列出当前用户可用的音色：自己的样本 + 管理员已发布的公共音色。
 func (s *Store) ListAvailableVoices(owner string, limit int) ([]Voice, error) {
-	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, created_at,
+	q := `SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, langs, created_at,
 		CASE WHEN audio IS NULL OR length(audio) = 0 THEN 0 ELSE 1 END FROM voices
 		WHERE owner = ? OR published = 1 ORDER BY published DESC, id DESC LIMIT ?`
 	if limit <= 0 {
@@ -322,11 +362,13 @@ func (s *Store) ListAvailableVoices(owner string, limit int) ([]Voice, error) {
 		var v Voice
 		var created int64
 		var published, has int
+		var langs string
 		if err := rows.Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs,
-			&v.Source, &v.Note, &v.FishModelID, &published, &created, &has); err != nil {
+			&v.Source, &v.Note, &v.FishModelID, &published, &langs, &created, &has); err != nil {
 			return nil, err
 		}
 		v.Published = published == 1
+		v.Langs = decodeVoiceLangs(langs)
 		v.CreatedAt = time.Unix(created, 0)
 		v.HasAudio = has == 1
 		out = append(out, v)
@@ -340,9 +382,11 @@ func (s *Store) GetVoice(id int64) (Voice, error) {
 	var created int64
 	var has int
 	var published int
-	err := s.db.QueryRow(`SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, created_at,
+	var langs string
+	err := s.db.QueryRow(`SELECT id, name, owner, mime, size, duration_ms, source, note, fish_model_id, published, langs, created_at,
 		CASE WHEN audio IS NULL OR length(audio) = 0 THEN 0 ELSE 1 END FROM voices WHERE id = ?`, id).
-		Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs, &v.Source, &v.Note, &v.FishModelID, &published, &created, &has)
+		Scan(&v.ID, &v.Name, &v.Owner, &v.Mime, &v.Size, &v.DurationMs, &v.Source, &v.Note,
+			&v.FishModelID, &published, &langs, &created, &has)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -350,6 +394,7 @@ func (s *Store) GetVoice(id int64) (Voice, error) {
 		return v, err
 	}
 	v.Published = published == 1
+	v.Langs = decodeVoiceLangs(langs)
 	v.CreatedAt = time.Unix(created, 0)
 	v.HasAudio = has == 1
 	return v, nil
@@ -375,6 +420,12 @@ func (s *Store) RenameVoice(id int64, name string) error {
 // SetVoiceFishModel 记录 FishAudio 持久克隆模型 ID
 func (s *Store) SetVoiceFishModel(id int64, modelID string) error {
 	_, err := s.db.Exec(`UPDATE voices SET fish_model_id = ? WHERE id = ?`, modelID, id)
+	return err
+}
+
+// SetVoiceLangs 更新音色支持的语言标签。仅音色所有者本人或管理员接口调用。
+func (s *Store) SetVoiceLangs(id int64, langs []string) error {
+	_, err := s.db.Exec(`UPDATE voices SET langs = ? WHERE id = ?`, encodeVoiceLangs(langs), id)
 	return err
 }
 

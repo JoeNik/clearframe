@@ -20,26 +20,49 @@
   const initialNavType = navigationType();
   const initialHashID = location.hash.length > 1 ? location.hash.slice(1) : '';
   const honorInitialHash = !!initialHashID && initialNavType === 'navigate';
-  if (!honorInitialHash) window.scrollTo(0, 0);
+  // 从能力页「返回」时还原离开前的位置（异步渲染后再滚），而不是跳回顶部。
+  const SCROLL_KEY = 'home:scrollY';
+  let restoreY = 0;
+  try {
+    if (initialNavType === 'back_forward') restoreY = Number(sessionStorage.getItem(SCROLL_KEY)) || 0;
+  } catch (e) { restoreY = 0; }
+  if (!honorInitialHash && !restoreY) window.scrollTo(0, 0);
+  function saveScroll() {
+    try { sessionStorage.setItem(SCROLL_KEY, String(Math.round(window.scrollY || 0))); } catch (e) { /* 隐私模式 */ }
+  }
+  window.addEventListener('pagehide', saveScroll);
+  document.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('a[href^="/cap/"]')) saveScroll();
+  }, true);
 
   let BOOT = null;
   let IFACES = [];
   let CATS = [];
   let BUSY = false;
 
-  // 平台识别规则：命中即用对应能力，否则走聚合通道
+  // 平台识别规则：命中后按通道路由。chain 是解析通道顺序：
+  // 优先该平台专属能力，失败再依次尝试其他通道（小红书有本站自研 + 起零数据两条线，
+  // 不会因为一条线路失败就误报「不支持小红书」）。
   const RULES = [
-    { re: /(douyin|iesdouyin)\.com|v\.douyin/i, slug: 'dyjx', label: '抖音' },
-    { re: /kuaishou\.com|v\.kuaishou|gifshow/i, slug: 'ksjx', label: '快手' },
-    { re: /(bilibili|b23\.tv|bili2233|acg\.tv)/i, slug: 'bilibili', label: 'B站' },
-    { re: /(weixin|channels|finder|wxapp)/i, slug: 'wxsph', label: '视频号' },
-    { re: /pipix/i, slug: 'pipigx', label: '皮皮搞笑' },
-    { re: /doubao/i, slug: 'doubao', label: '豆包' },
-    { re: /jimeng/i, slug: 'jimeng', label: '即梦' },
-    { re: /dola/i, slug: 'dola', label: 'Dola' },
-    { re: /(xiaohongshu|xhslink)/i, slug: 'svparse', label: '小红书',
-      unsupported: '上游解析通道目前不支持小红书链接，短链和带 xsec_token 的作品页都会被拒绝。' }
+    { re: /(douyin|iesdouyin)\.com|v\.douyin/i, label: '抖音', chain: ['dyjx', 'svparse', 'istvideo'] },
+    { re: /kuaishou\.com|v\.kuaishou|gifshow/i, label: '快手', chain: ['ksjx', 'svparse', 'istvideo'] },
+    { re: /(bilibili|b23\.tv|bili2233|acg\.tv)/i, label: 'B站', chain: ['bilibili', 'svparse', 'istvideo'] },
+    { re: /(weixin|channels|finder|wxapp)/i, label: '视频号', chain: ['wxsph', 'svparse'] },
+    { re: /pipix/i, label: '皮皮搞笑', chain: ['pipigx', 'svparse'] },
+    { re: /doubao/i, label: '豆包', chain: ['doubao', 'svparse'] },
+    { re: /jimeng/i, label: '即梦', chain: ['jimeng', 'svparse'] },
+    { re: /dola/i, label: 'Dola', chain: ['dola', 'svparse'] },
+    // 小红书：上游聚合通道（svparse）本身不认小红书链接，直接排除；
+    // 主通道是本站自研，备用是起零数据（需管理员开启且当日额度未耗尽）。
+    { re: /(xiaohongshu|xhslink)/i, label: '小红书', chain: ['xhsjx', 'istxhs'] }
   ];
+
+  // 通道展示名：失败汇总与「正在通过…」提示用
+  const CHANNEL_LABEL = {
+    dyjx: '抖音解析', ksjx: '快手解析', bilibili: 'B站解析', wxsph: '视频号解析',
+    pipigx: '皮皮搞笑解析', doubao: '豆包解析', jimeng: '即梦解析', dola: 'Dola 解析',
+    xhsjx: '本站自研通道', istxhs: '起零数据备份', istvideo: '起零数据解析', svparse: '聚合通道'
+  };
 
   const CHIPS = [
     { label: '抖音', slug: 'dyjx', demo: '' },
@@ -62,9 +85,16 @@
 
   function pick(url) {
     for (const r of RULES) if (r.re.test(url)) {
-      return { slug: r.slug, label: r.label, unsupported: r.unsupported || '' };
+      return { chain: r.chain.slice(), label: r.label };
     }
-    return { slug: 'svparse', label: '聚合解析' };
+    return { chain: ['svparse', 'istvideo'], label: '聚合解析' };
+  }
+
+  // 通道是否可用：能力清单里存在（被管理员下线的能力不会出现在清单里）。
+  // 清单为空（加载失败）时不拦截，交给服务端返回真实的停用原因。
+  function chainAvailable(slug) {
+    if (!IFACES.length) return true;
+    return IFACES.some(function (it) { return it.slug === slug; });
   }
 
   function extractUrl(text) {
@@ -126,37 +156,50 @@
     if (!/^https?:\/\//i.test(url)) { toast('没有识别到有效链接，请粘贴完整分享文案'); return; }
 
     const target = pick(url);
+    // 过滤掉被停用的通道；全被过滤时保留原链，让服务端给出准确原因
+    let chain = target.chain.filter(chainAvailable);
+    if (!chain.length) chain = target.chain.slice();
     const btn = $('#btnParse');
     const st = $('#parseStatus');
     const wrap = $('#resultWrap');
-    if (target.unsupported) {
-      st.innerHTML = '';
-      showUnsupported(target.label, target.unsupported);
-      return;
-    }
     BUSY = true;
     btn.disabled = true;
     $('#btnParseText').textContent = '解析中';
     wrap.innerHTML = '';
-    st.innerHTML = '<div class="parse-loading"><span class="scan-line"></span>' +
-      '<span class="spinner"></span><span>正在通过「' + esc(target.label) + '」通道解析…</span></div>';
 
     try {
-      let res = await call(target.slug, url);
-      if (!res.ok && target.slug !== 'svparse') {
-        st.innerHTML = '<div class="parse-loading"><span class="spinner"></span>' +
-          '<span>「' + esc(target.label) + '」通道暂不可用，正在切换聚合通道重试…</span></div>';
-        const alt = await call('svparse', url);
-        if (alt.ok) { alt.note = '已自动切换聚合通道'; res = alt; }
+      let res = null;
+      let usedSlug = '';
+      const tried = [];
+      for (let i = 0; i < chain.length; i++) {
+        const slug = chain[i];
+        const chLabel = CHANNEL_LABEL[slug] || slug;
+        st.innerHTML = '<div class="parse-loading"><span class="scan-line"></span>' +
+          '<span class="spinner"></span><span>正在通过「' + esc(chLabel) + '」解析' +
+          (chain.length > 1 ? '（通道 ' + (i + 1) + '/' + chain.length + '）' : '') + '…</span></div>';
+        res = await call(slug, url);
+        if (res.ok) { usedSlug = slug; break; }
+        tried.push(chLabel);
+        // 额度/登录/限流类错误换通道也没意义，直接停下
+        if (/额度|次数已用完|免费次数|登录|请先|停用|维护/.test(String(res.msg || ''))) break;
+        if (i < chain.length - 1) {
+          st.innerHTML = '<div class="parse-loading"><span class="spinner"></span>' +
+            '<span>「' + esc(chLabel) + '」未成功，正在切换备用通道…</span></div>';
+        }
       }
-      if (!res.ok) { showError(res.msg, res.code, target.label); return; }
+      if (!res || !res.ok) {
+        showError(res ? res.msg : '解析失败', res ? res.code : 0, target.label, tried);
+        return;
+      }
 
       st.innerHTML = '';
-      window.RENDER.show(wrap, res.media, { sourceLabel: target.label + ' · 已去除水印', note: res.note });
+      const usedLabel = CHANNEL_LABEL[usedSlug] || target.label;
+      const note = tried.length ? '已自动切换「' + usedLabel + '」解析成功' : res.note;
+      window.RENDER.show(wrap, res.media, { sourceLabel: target.label + ' · 已去除水印', note: note });
       wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (res.remaining !== null) renderQuota(res.remaining);
     } catch (e) {
-      showError('网络异常：' + e.message, 0, target.label);
+      showError('网络异常：' + e.message, 0, target.label, []);
     } finally {
       BUSY = false;
       btn.disabled = false;
@@ -164,35 +207,31 @@
     }
   }
 
-  function showUnsupported(label, msg) {
-    $('#resultWrap').innerHTML =
-      '<div class="result-card err">' +
-        '<div class="err-ico">' + icon('alert', 22) + '</div>' +
-        '<div><div class="err-title">暂不支持' + esc(label) + '解析</div>' +
-          '<div class="err-msg">' + esc(msg) + '</div>' +
-          '<div class="err-hint">可以换抖音、快手、B站、视频号等平台的链接试试。</div></div>' +
-      '</div>';
-  }
-
-  function showError(msg, code, label) {
+  function showError(msg, code, label, tried) {
     $('#parseStatus').innerHTML = '';
     const text = String(msg || '');
     const quota = /额度|次数已用完|免费次数/.test(text);
-    const config = /网关已暂停|gateway_disabled|上游密钥未配置|尚未配置上游地址/.test(text);
+    const config = /网关已暂停|gateway_disabled|上游密钥未配置|尚未配置上游地址|已被管理员停用/.test(text);
     const rate = !quota && !config &&
       (Number(code) === 429 || /频繁|限流|rate limit|too many requests/i.test(text));
-    const xhsHint = label === '小红书' && /参数.*平台|平台.*参数/.test(text)
-      ? '小红书请用 App 里刚复制的完整分享文案（保留链接里的 xsec_token 参数）；裸链接、手拼链接或过期短链会被上游拒绝。'
+    const triedLine = (tried && tried.length)
+      ? '已尝试：' + tried.map(function (x) { return esc(x); }).join(' → ') + '。'
       : '';
-    const title = quota ? '今日次数已用完' : config ? '解析服务未开启' : rate ? '上游临时限流' : '解析失败';
+    const xhsHint = label === '小红书'
+      ? '本站小红书有独立解析通道（本站自研 + 起零备份），这次都未成功：可能是链接过期、笔记已删除或平台临时风控。' +
+        '其他平台链接不受影响，可稍后重试或重新复制分享文案。' +
+        (triedLine ? '（' + triedLine + '）' : '')
+      : (/参数.*平台|平台.*参数/.test(text)
+        ? '请用 App 里刚复制的完整分享文案（保留链接里的参数）；裸链接、手拼链接或过期短链会被上游拒绝。'
+        : '');
+    const title = quota ? '今日次数已用完' : config ? '解析服务暂停' : rate ? '上游临时限流' : (label + '链接解析失败');
     const hint = quota
       ? '登录后额度更高，或明天再来。'
       : config
-        ? '站点解析网关当前未开启或未配置上游密钥，请在管理后台检查后重试。'
+        ? '对应解析通道已被管理员停用或未配置，请在管理后台检查后重试。'
         : rate
           ? '等 1 分钟左右再点一次「立即解析」即可，不用换链接；刚解析过的内容 60 秒内会直接命中缓存。'
-          : (xhsHint || ('通道：' + esc(label) + (code ? ' · 状态码 ' + esc(String(code)) : '') +
-            '　可以换一个平台或稍后重试。'));
+          : (xhsHint || (triedLine + '可以换一个平台或稍后重试。'));
     $('#resultWrap').innerHTML =
       '<div class="result-card err">' +
         '<div class="err-ico">' + icon('alert', 22) + '</div>' +
@@ -231,12 +270,18 @@
       : '<span class="cap-badge free">免费</span>';
     const flags = (it.isNew ? '<span class="cap-badge new">新接入</span>' : '') +
       (!it.adapted ? '<span class="cap-badge pending">适配中</span>' : '');
+    // 来源徽标：名称带【xxx】=第三方上游；isLocal=本站自研；否则上游转发
+    const srcM = /【(.+?)】/.exec(it.name || '');
+    const srcBadge = srcM
+      ? '<span class="cap-badge src">上游 · ' + esc(srcM[1]) + '</span>'
+      : it.isLocal ? '<span class="cap-badge src">本站自研</span>' : '';
     return '<a class="cap-card' + (wide ? ' cap-wide' : '') + '" href="/cap/' + esc(it.slug) + '" data-spot>' +
       '<div class="cap-glow"></div>' +
       '<div class="cap-top"><span class="cap-ico">' + icon(ico, 18) + '</span>' + badge + priceBadge +
         '<span class="cap-arrow">' + icon('arrow', 15) + '</span></div>' +
       '<div class="cap-name">' + esc(it.name) + '</div>' +
       '<div class="cap-desc">' + esc(it.summary || '') + '</div>' +
+      (srcBadge ? '<div class="cap-flags">' + srcBadge + '</div>' : '') +
       (flags ? '<div class="cap-flags">' + flags + '</div>' : '') +
       (demo ? '<div class="cap-demo">' + miniSpark() + '</div>' : '') +
       '<div class="cap-foot"><span class="cap-go">立即使用</span>' +
@@ -357,7 +402,11 @@
     if (window.FX) window.FX.init();
 
     // 能力区是异步渲染的，锚点要等渲染完再定位。首页默认位置始终是顶部。
-    if (honorInitialHash) {
+    if (restoreY) {
+      requestAnimationFrame(function () {
+        window.scrollTo(0, Math.min(restoreY, document.documentElement.scrollHeight));
+      });
+    } else if (honorInitialHash) {
       const target = document.getElementById(initialHashID);
       if (target) setTimeout(function () {
         target.scrollIntoView({ block: 'start' });

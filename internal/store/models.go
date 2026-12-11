@@ -103,18 +103,21 @@ type User struct {
 
 // Voice 克隆音色
 type Voice struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Owner       string    `json:"-"` // 归属账号只在服务端使用，不返回给任何前端
-	Mime        string    `json:"mime"`
-	Size        int64     `json:"size"`
-	DurationMs  int       `json:"durationMs"`
-	Source      string    `json:"source"` // upload | record | design
-	Note        string    `json:"note"`
-	FishModelID string    `json:"fishModelId,omitempty"` // FishAudio 持久克隆模型 ID（首次用 Fish 合成时创建）
-	Published   bool      `json:"published"`             // 管理员发布后全站可用
-	CreatedAt   time.Time `json:"createdAt"`
-	HasAudio    bool      `json:"hasAudio"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Owner       string `json:"-"` // 归属账号只在服务端使用，不返回给任何前端
+	Mime        string `json:"mime"`
+	Size        int64  `json:"size"`
+	DurationMs  int    `json:"durationMs"`
+	Source      string `json:"source"` // upload | record | design
+	Note        string `json:"note"`
+	FishModelID string `json:"fishModelId,omitempty"` // FishAudio 持久克隆模型 ID（首次用 Fish 合成时创建）
+	Published   bool   `json:"published"`             // 管理员发布后全站可用
+	// Langs 支持的语言标签（zh / zh-TW / nan 等），保存时勾选、管理端可改。
+	// 标注 nan 的音色在前台出现「转繁体朗读」开关。
+	Langs     []string  `json:"langs,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	HasAudio  bool      `json:"hasAudio"`
 }
 
 // Render 合成记录
@@ -162,6 +165,10 @@ type LogEntry struct {
 type FishVoicePreset struct {
 	Name  string `json:"name"`
 	RefID string `json:"refId"` // FishAudio 模型 ID，空表示 FishAudio 默认音色
+	// Langs 该音色支持的语言标签（zh / zh-TW / nan 等）。
+	// 标注 nan（闽南语/台语）的音色，前台出现「转繁体朗读」开关：
+	// 闽南语模型对繁体文本发音更准。
+	Langs []string `json:"langs,omitempty"`
 }
 
 // FishTTSConfig FishAudio 供应商配置
@@ -172,6 +179,9 @@ type FishTTSConfig struct {
 	Models       []string          `json:"models"`       // 后台配置、前端可选的 TTS 模型
 	DefaultModel string            `json:"defaultModel"` // 默认模型
 	Presets      []FishVoicePreset `json:"presets"`      // 后台配置的预置音色
+	// TaiwaneseLLM 开启后，「台语化朗读」会在内置台语词典之上，再调用已配置的
+	// AI 供应商按台语口语改写一遍；AI 失败时自动回落到词典结果。
+	TaiwaneseLLM bool `json:"taiwaneseLLM"`
 }
 
 // TTSAIProvider 一个第三方 AI 供应商配置。后台可保存多个，选其中一个启用。
@@ -250,6 +260,13 @@ type Settings struct {
 	// 「抖音作者作品分析」不走上游转发，由本站直连这个旁挂服务翻页聚合
 	DouyinSidecar    string `json:"douyinSidecar"`
 	DouyinSidecarKey string `json:"douyinSidecarKey"`
+	// 小红书登录 Cookie：笔记页未登录会 302 到 /login，「小红书无水印解析」需带登录态请求（建议用小号）
+	XhsCookie string `json:"xhsCookie"`
+	// 起零数据（api.istero.com）接入：Token 在其开发者中心获取；每日额度按注册套餐填写，0 表示不限。
+	// 支持多个 Token（换行分隔，对应注册的多个账号），额度耗尽自动换下一个；旧字段 IstToken 兼容保留。
+	IstTokens     string `json:"istTokens"`
+	IstToken      string `json:"istToken"`
+	IstDailyQuota int    `json:"istDailyQuota"`
 	// 登录会话有效期（小时）：作用于 Cookie MaxAge 与会话过期时间，改后对新登录生效
 	SessionTTLHours int `json:"sessionTtlHours"`
 	// 邮件服务（SMTP）：找回密码与邮箱绑定的验证码发信通道
@@ -279,6 +296,11 @@ type Settings struct {
 	// 前台功能开关
 	CapabilitiesEnabled bool `json:"capabilitiesEnabled"`
 	AuthorsEnabled      bool `json:"authorsEnabled"`
+	// 站内两套数据源的平行总开关：缺省视为开启（后加字段，见 loadSettings 的兼容处理）。
+	// IstEnabled 控制起零数据（api.istero.com）的全部能力；UpstreamEnabled 控制所有
+	// 非本地能力的外部上游转发。关闭后对应能力在前台目录/详情/调用中整体下线。
+	IstEnabled      bool `json:"istEnabled"`
+	UpstreamEnabled bool `json:"upstreamEnabled"`
 	// 上游接口定时同步（管理员可关闭；默认每 6 小时）
 	UpstreamSyncEnabled     bool      `json:"upstreamSyncEnabled"`
 	UpstreamSyncIntervalMin int       `json:"upstreamSyncIntervalMin"`
@@ -317,6 +339,8 @@ func DefaultSettings() Settings {
 		SessionTTLHours:         720, // 登录会话默认 30 天
 		CapabilitiesEnabled:     true,
 		AuthorsEnabled:          true,
+		IstEnabled:              true,
+		UpstreamEnabled:         true,
 		UpstreamSyncEnabled:     true,
 		UpstreamSyncIntervalMin: 360,
 		SMTPPort:                465,

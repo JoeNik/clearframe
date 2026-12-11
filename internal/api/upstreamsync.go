@@ -17,6 +17,7 @@ func (s *Server) runUpstreamSync() (store.MarketSyncResult, error) {
 
 	cfg := s.st.Settings()
 	res, err := s.st.SyncFromMarket(cfg.UpstreamBase)
+	res = s.syncIstCapabilities(cfg, res)
 	now := time.Now().Unix()
 	_ = s.st.UpdateSettings(func(c *store.Settings) {
 		c.UpstreamLastSyncAt = now
@@ -43,6 +44,32 @@ func (s *Server) runUpstreamSync() (store.MarketSyncResult, error) {
 		log.Printf("上游接口同步失败: %v", err)
 	}
 	return res, err
+}
+
+// syncIstCapabilities 把起零数据能力并入同步结果：
+// Token 已配置 → 确保能力已补种且在线（IsLocal 语义：本站包装转发，不参与市场下架）；
+// Token 未配置 → 自动下线并在 warnings 里说明，避免用户点了才发现没配。
+func (s *Server) syncIstCapabilities(cfg store.Settings, res store.MarketSyncResult) store.MarketSyncResult {
+	hasToken := len(s.istTokenList(cfg)) > 0
+	for _, slug := range []string{"istxhs", "istvideo"} {
+		it, err := s.st.GetInterface(slug)
+		if err != nil {
+			continue // 还没种进库（seedLocalInterfaces 启动时负责）
+		}
+		if hasToken {
+			if it.Status != "online" {
+				_ = s.st.PatchInterface(it.ID, map[string]any{"status": "online"})
+				res.Warnings = append(res.Warnings, slug+"（起零数据）已随 Token 配置重新上线")
+			}
+			continue
+		}
+		if it.Status == "online" {
+			_ = s.st.PatchInterface(it.ID, map[string]any{"status": "offline"})
+			res.Offlined = append(res.Offlined, it.Name)
+			res.Warnings = append(res.Warnings, "起零数据 Token 未配置，「"+it.Name+"」已自动下线")
+		}
+	}
+	return res
 }
 
 // maybeSyncUpstream 判断是否到达同步间隔。失败也会更新 lastSyncAt，

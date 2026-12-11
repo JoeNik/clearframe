@@ -62,7 +62,19 @@ func isMusicAudioURL(u *url.URL) bool {
 		// 只放行网易云的外链跳转路径，不代理歌曲页面和任意页面。
 		return strings.HasPrefix(u.Path, "/song/media/")
 	}
-	return host == "music.126.net" || strings.HasSuffix(host, ".music.126.net")
+	if host == "music.126.net" || strings.HasSuffix(host, ".music.126.net") {
+		return true
+	}
+	// 汽水音乐（抖音系 CDN）：各音质档音频都落在 *.365yg.com
+	return strings.HasSuffix(host, ".365yg.com")
+}
+
+// isNeteaseHost 只有网易云的地址需要带 music.163.com 的 Referer；
+// 汽水 CDN 不带 Referer 才能稳定返回 206。
+func isNeteaseHost(u *url.URL) bool {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "music.163.com" || strings.HasSuffix(host, ".music.163.com") ||
+		host == "music.126.net" || strings.HasSuffix(host, ".music.126.net")
 }
 
 func isAudioContentType(ct string) bool {
@@ -175,7 +187,9 @@ func (s *Server) handleMusicAudio(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "+
 		"(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
-	req.Header.Set("Referer", "https://music.163.com/")
+	if isNeteaseHost(target) {
+		req.Header.Set("Referer", "https://music.163.com/")
+	}
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Encoding", "identity")
 	if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {

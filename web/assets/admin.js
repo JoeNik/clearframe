@@ -15,8 +15,27 @@
   };
 
   // ============ 通用 UI ============
+  // 弹窗与浏览器历史联动：返回键 / 手机侧滑先关闭弹窗，而不是切走分区
+  let modalHistory = false;
+  let backPending = false; // closeModal 发起的 history.back() 尚未完成
+  function pushModalState() {
+    try { history.pushState({ admDlg: 1 }, '', location.href); modalHistory = true; } catch (_) {}
+  }
+  window.addEventListener('popstate', function () {
+    if (backPending) {
+      // 我们自己撤掉的记录：若期间又打开了新弹窗，此时再补记一条
+      backPending = false;
+      if ($('#modalRoot').innerHTML.trim() && !modalHistory) pushModalState();
+      return;
+    }
+    if (!modalHistory) return;
+    modalHistory = false;
+    closeModal(true);
+  });
+
   function modal(title, body, footHTML) {
     const root = $('#modalRoot');
+    if (!root.innerHTML.trim() && !modalHistory && !backPending) pushModalState();
     root.innerHTML =
       '<div class="modal-mask" id="mask"><div class="modal">' +
       '<div class="modal-head"><h3>' + esc(title) + '</h3><span class="sp"></span>' +
@@ -32,7 +51,8 @@
     return root;
   }
   function escClose(e) { if (e.key === 'Escape') closeModal(); }
-  function closeModal() {
+  function closeModal(fromPop) {
+    if (fromPop !== true && modalHistory) { modalHistory = false; backPending = true; history.back(); }
     if (window.__stopFishPreview) window.__stopFishPreview();
     $('#modalRoot').innerHTML = '';
     document.removeEventListener('keydown', escClose);
@@ -307,6 +327,10 @@
       '<select class="select" id="admCat" style="width:150px"><option value="">全部分类</option>' +
       CATS.map(function (c) { return '<option value="' + esc(c.slug) + '">' + esc(c.name) + '</option>'; }).join('') +
       '</select>' +
+      '<select class="select" id="admSrc" style="width:150px"><option value="">全部来源</option>' +
+      '<option value="local">本站自研</option>' +
+      '<option value="istero">起零数据</option>' +
+      '<option value="upstream">上游转发</option></select>' +
       '<span style="margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--text-3)" id="admCount"></span>' +
       '<button class="btn btn-ghost btn-sm" id="admSync" title="从上游接口市场拉取最新清单">' +
         icon('download', 14) + ' 从上游同步</button>' +
@@ -323,6 +347,7 @@
     $('#admStatus').addEventListener('change', renderIfaceRows);
     $('#admPay').addEventListener('change', renderIfaceRows);
     $('#admCat').addEventListener('change', renderIfaceRows);
+    $('#admSrc').addEventListener('change', renderIfaceRows);
     const syncBtn = $('#admSync');
     if (syncBtn) {
       syncBtn.addEventListener('click', async function () {
@@ -355,18 +380,34 @@
     bindIfaceTable();
   }
 
+  // ifaceSource 判定能力来源：名称带【xxx】=第三方上游（取括号内做展示）；isLocal=本站自研；其余=上游转发
+  function ifaceSource(it) {
+    const m = /【(.+?)】/.exec(it.name || '');
+    if (m) return { key: 'upstream3rd', label: m[1], raw: 'upstream3rd' };
+    if (it.isLocal) return { key: 'local', label: '本站自研', raw: 'local' };
+    return { key: 'upstream', label: '上游转发', raw: 'upstream' };
+  }
+
   function filteredIfaces() {
     const q = ($('#admSearch') ? $('#admSearch').value : '').trim().toLowerCase();
     const st = $('#admStatus') ? $('#admStatus').value : '';
     const pay = $('#admPay') ? $('#admPay').value : '';
     const cat = $('#admCat') ? $('#admCat').value : '';
+    const src = $('#admSrc') ? $('#admSrc').value : '';
     return IFACES.filter(function (x) {
       if (st && x.status !== st) return false;
       if (pay && (x.pricingMode === 'paid') !== (pay === 'paid')) return false;
       if (cat && x.category !== cat) return false;
+      if (src) {
+        // istero 筛选项命中所有带第三方来源标签的接口；local 只命中本站自研；upstream 命中上游转发
+        const s = ifaceSource(x);
+        if (src === 'local' && s.key !== 'local') return false;
+        if (src === 'istero' && s.key !== 'upstream3rd') return false;
+        if (src === 'upstream' && s.key !== 'upstream') return false;
+      }
       if (q) {
         const hay = (x.name + ' ' + x.slug + ' ' + x.path + ' ' + (x.tags || []).join(' ') +
-          (x.isNew ? ' 新接口' : '') + (x.adapted ? '' : ' 未适配')).toLowerCase();
+          (x.isNew ? ' 新接口' : '') + (x.adapted ? '' : ' 未适配') + ' ' + ifaceSource(x).label).toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -391,9 +432,12 @@
         : it.upstreamPricing === 'free' ? 'var(--green)' : 'var(--text-3)';
       const flags = (it.isNew ? '<span class="tag tag-accent" style="height:18px;font-size:10px;margin-right:5px">新接口</span>' : '') +
         (!it.adapted ? '<span class="tag tag-warn" style="height:18px;font-size:10px">未适配</span>' : '');
+      const src = ifaceSource(it);
+      const srcTag = '<span class="tag ' + (src.key === 'local' ? 'tag-free' : 'tag-src-adm') +
+        '" style="height:18px;font-size:10px;margin-right:5px" title="能力来源">' + esc(src.label) + '</span>';
       return '<tr data-id="' + it.id + '">' +
         '<td><div style="display:flex;align-items:center;gap:5px;font-size:13.5px;color:var(--text);font-weight:500">' +
-        esc(it.name) + flags + '</div>' +
+        esc(it.name) + srcTag + flags + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-3)">' + esc(it.slug) + '</div></td>' +
         '<td style="font-size:12.5px">' + esc(catName(it.category)) + '</td>' +
         '<td><div class="mono" style="font-size:11px;color:var(--text-2)"><span style="color:var(--accent)">' +
@@ -688,6 +732,14 @@
     catch (e) { $('#adminContent').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return; }
     const s = res.settings;
     SETTINGS = s;
+    const istQ = res.isteroQuota || {};
+    const istLine = istQ.configured
+      ? (istQ.dailyQuota > 0
+        ? '今日已用 <b>' + esc(istQ.usedToday) + '</b> / ' + esc(istQ.dailyQuota) + ' 次' +
+          (istQ.remaining <= 0 ? ' · <span style="color:var(--red)">额度已用完，相关能力今天暂停</span>'
+            : istQ.remaining <= Math.max(3, Math.ceil(istQ.dailyQuota * 0.1)) ? ' · <span style="color:var(--amber)">额度即将用尽</span>' : '')
+        : '今日已用 <b>' + esc(istQ.usedToday) + '</b> 次（未设上限）')
+      : '未配置 Token，起零数据能力处于停用状态';
 
     $('#adminContent').innerHTML =
       '<div style="display:flex;flex-direction:column;gap:14px;max-width:860px">' +
@@ -728,6 +780,12 @@
 
       '<div class="panel"><div class="panel-head"><h3>上游接入</h3><span class="sp"></span>' +
       '<button class="btn btn-ghost btn-sm" id="btnProbe">测试连通性</button></div><div class="panel-body">' +
+      '<div style="display:flex;flex-direction:column;gap:2px;margin-bottom:14px">' +
+      sw('upstreamEnabled', s.upstreamEnabled !== false, '启用外部上游转发能力（全部「上游转发」能力随开关上下线）') +
+      sw('istEnabled', s.istEnabled !== false, '启用起零数据能力（全部「起零数据」能力随开关上下线）') +
+      '</div>' +
+      '<div class="panel-note" style="margin:-6px 0 14px">两套数据源地位对等、独立启停：关闭后对应能力会从前台目录、详情页与 /v1 调用中一并下线，本站自研能力（小红书解析、抖音作者分析）不受影响。' +
+      '当前状态：外部上游 <b>' + (s.upstreamEnabled !== false ? '启用' : '停用') + '</b> · 起零数据 <b>' + (s.istEnabled !== false ? '启用' : '停用') + '</b></div>' +
       '<div class="form-grid">' +
       '<div class="full">' + field('上游地址', input('upstreamBase', s.upstreamBase, 'https://upstream.example.com'),
         '只填域名根，例如 https://upstream.example.com；路径由下面的前缀与接口配置决定') + '</div>' +
@@ -741,6 +799,16 @@
         '「抖音作者作品分析」能力依赖旁挂的开源服务 Douyin_TikTok_Download_API；docker compose 部署默认走 http://douyin-api:80，留空则读环境变量 DOUYIN_SIDECAR') + '</div>' +
       '<div class="full">' + field('抖音数据服务密钥（可选）', input('douyinSidecarKey', s.douyinSidecarKey, '一般留空'),
         '仅当旁挂服务自己开启了 API Key 鉴权时填写；该服务只部署在内网，不对公网暴露') + '</div>' +
+      '<div class="full">' + field('小红书 Cookie（可选）', input('xhsCookie', s.xhsCookie, 'a1=...; web_session=...'),
+        '可选兜底：默认先以游客身份解析（App 分享链接自带 xsec_token 通常无需登录），被要求登录时才带上 Cookie 重试，建议使用小号。这里只显示脱敏后的值：留空或不改动会保留原值，填 clear 则清空；留空时读取环境变量 XHS_COOKIE') + '</div>' +
+      '<div class="full">' + field('起零数据 Token（可多个）', ta('istTokens', s.istTokens || s.istToken || '', '每行一个 Token；可注册多个账号叠加额度', 3),
+        'api.istero.com 的应用 Token，每行一个（可注册多个账号，额度叠加；额度耗尽自动换下一行）。免费注册后在开发者中心复制。脱敏显示：留空或不改动保留原值；整框填 clear 全部清空') + '</div>' +
+      field('起零数据每日额度', num('istDailyQuota', s.istDailyQuota || 0),
+        '按你在 istero 的套餐每日上限填写，0 表示不限；额度用尽当天相关能力自动提示暂停') +
+      '</div>' +
+      '<div class="panel-note" id="istQuotaLine">额度监控：' + istLine + '（计数按自然日自动清零）</div>' +
+      '<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="btnIstCheck" type="button">测试 Token 连通性</button>' +
+      '<span id="istCheckOut" style="margin-left:10px;font-size:12.5px;color:var(--text-3)"></span></div>' +
       '<div class="full">' + field('本站对外地址', input('publicBase', s.publicBase, 'https://api.你的域名.com'),
         '用于生成文档里的 base_url 与示例代码，留空自动取当前域名') + '</div>' +
       '</div>' +
@@ -821,6 +889,33 @@
       });
     }
 
+    // 起零数据 Token 测试：先保存当前表单（token 可能刚改过），再逐个探测
+    const istBtn = $('#btnIstCheck');
+    if (istBtn) {
+      istBtn.addEventListener('click', async function () {
+        const out = $('#istCheckOut');
+        istBtn.disabled = true;
+        out.innerHTML = '<span class="spinner"></span> 探测中…';
+        try {
+          await putSettings(settingsPayload());
+          const r = await api.get('/api/admin/istero/check');
+          const q = r.quota || {};
+          const quotaTxt = q.configured && q.dailyQuota > 0
+            ? ' · 今日 ' + esc(q.usedToday) + '/' + esc(q.dailyQuota) + ' 次'
+            : (q.configured ? ' · 今日已用 ' + esc(q.usedToday) + ' 次' : '');
+          const lines = (r.results || []).map(function (x) {
+            return '<div style="margin-top:4px"><span class="tag ' + (x.ok ? 'tag-free' : 'tag-off') + '">' +
+              '#' + esc(String(x.index)) + ' ' + esc(x.token) + '</span> ' + esc(x.verdict) +
+              (x.message ? ' <span style="color:var(--text-3)">' + esc(x.message) + '</span>' : '') + '</div>';
+          }).join('');
+          out.innerHTML = '<div><b>' + esc(String(r.okCount || 0)) + '/' + esc(String(r.total || 0)) + '</b> 个 Token 可用' + quotaTxt + '</div>' + lines;
+        } catch (e) {
+          out.innerHTML = '<span class="tag tag-off">失败</span> <span style="margin-left:6px">' + esc(e.message) + '</span>';
+        }
+        istBtn.disabled = false;
+      });
+    }
+
     // 邮件测试：先把表单里的 SMTP 配置保存，再用保存后的配置发一封测试邮件
     const emailTestBtn = $('#btnEmailTest');
     if (emailTestBtn) {
@@ -871,12 +966,14 @@
     // 表单里的 emailTestTo 只用于发测试邮件，不属于 Settings；ttsEnabled
     // 是 tts.enabled 的界面替身。提交前都要剔掉，否则后端开启的
     // DisallowUnknownFields 会拒绝整个保存请求，所有设置都存不进去。
+    // tts 只提交 enabled 一个字段：后端会把缺少的嵌套字段与当前配置合并，
+    // 避免这个页面拿着旧快照把音色工坊刚保存的供应商/预置音色又覆盖回去。
     function settingsPayload() {
       const v = collect($('#adminContent'));
       v.adminIpAllow = (v.adminIpAllowRaw || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
       delete v.adminIpAllowRaw;
       delete v.emailTestTo;
-      v.tts = Object.assign({}, s.tts, { enabled: !!v.ttsEnabled });
+      v.tts = { enabled: !!v.ttsEnabled };
       delete v.ttsEnabled;
       return v;
     }
@@ -884,7 +981,23 @@
     async function putSettings(payload) {
       const r = await api.put('/api/admin/settings', payload);
       if (r && r.settings) Object.assign(s, r.settings);
+      if (r && r.isteroQuota) renderIstQuotaLine(r.isteroQuota);
       return r;
+    }
+
+    // 保存后按最新快照刷新额度监控行
+    function renderIstQuotaLine(q) {
+      const el = $('#istQuotaLine');
+      if (!el) return;
+      const multi = (q.tokens || 0) > 1 ? '（' + esc(String(q.tokens)) + ' 个账号轮换）' : '';
+      let text;
+      if (!q.configured) text = '未配置 Token，起零数据能力处于停用状态';
+      else if (q.dailyQuota > 0) {
+        text = '今日已用 <b>' + esc(String(q.usedToday)) + '</b> / ' + esc(String(q.dailyQuota)) + ' 次' + multi;
+        if (q.remaining <= 0) text += ' · <span style="color:var(--red)">额度已用完，相关能力今天暂停</span>';
+        else if (q.remaining <= Math.max(3, Math.ceil(q.dailyQuota * 0.1))) text += ' · <span style="color:var(--amber)">额度即将用尽（可再加 token 或等明天）</span>';
+      } else text = '今日已用 <b>' + esc(String(q.usedToday)) + '</b> 次（未设上限）' + multi;
+      el.innerHTML = '额度监控：' + text + '（计数按自然日自动清零）';
     }
 
     $('#setSave').addEventListener('click', async function () {
@@ -905,7 +1018,7 @@
 
     // 「前台功能」开关改完立即保存：这类开关用户预期即时生效，
     // 不能要求再滚到底部点一次保存。只提交变化的字段，由后端合并。
-    ['capabilitiesEnabled', 'authorsEnabled', 'ttsEnabled'].forEach(function (k) {
+    ['capabilitiesEnabled', 'authorsEnabled', 'ttsEnabled', 'istEnabled', 'upstreamEnabled'].forEach(function (k) {
       const el = $('#adminContent').querySelector('input[data-k="' + k + '"]');
       if (!el) return;
       el.addEventListener('change', async function () {
@@ -1004,9 +1117,26 @@
     let enhModelRenderKey = '';
     const fishModels = (f.models || []).join('\n');
     let presets = (f.presets || []).map(function (p) {
-      return { name: (p.name || '').trim(), refId: (p.refId || '').trim() };
+      return { name: (p.name || '').trim(), refId: (p.refId || '').trim(), langs: (p.langs || []).slice() };
     }).filter(function (p) { return p.name; });
     let presetDirty = false;
+
+    // 语言标签（与后端 voiceLangWhitelist 对应）
+    const VOICE_LANGS = [
+      ['zh', '中文'], ['zh-TW', '繁體'], ['nan', '闽南语'], ['yue', '粤语'],
+      ['en', 'English'], ['ja', '日本語'], ['ko', '한국어'], ['ru', 'Русский'],
+      ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['it', 'Italiano'],
+      ['pt', 'Português'], ['ar', 'العربية'], ['id', 'Indonesia'], ['th', 'ไทย'],
+      ['vi', 'Tiếng Việt'], ['tr', 'Türkçe'], ['nl', 'Nederlands'], ['pl', 'Polski']
+    ];
+    function langToggleHTML(prefix, langs) {
+      langs = langs || [];
+      return '<div class="preset-langs" data-langs-for="' + prefix + '">' +
+        VOICE_LANGS.map(function (x) {
+          return '<label class="switchline" title="' + esc(x[1]) + '">' +
+            '<input type="checkbox" data-lang="' + x[0] + '"' + (langs.indexOf(x[0]) >= 0 ? ' checked' : '') + '> ' + esc(x[1]) + '</label>';
+        }).join('') + '</div>';
+    }
 
     function keyTag(id, ok) {
       return '<span class="tag ' + (ok ? 'tag-free' : 'tag-off') + '" id="' + id + '">' +
@@ -1227,6 +1357,8 @@
         '前台下拉框展示的模型；只有列表内的值会被接受') +
       field('默认模型', input('fish.defaultModel', f.defaultModel),
         '预置音色试听与前台合成都默认使用这个模型') +
+      sw('fish.taiwaneseLLM', !!f.taiwaneseLLM, '台语朗读时启用 AI 台语改写') +
+      '<div class="field-hint" style="margin:-8px 0 14px">开启后，「台语化朗读」在内置台语词典之上，再调用下方「AI 情感标签」里配置的供应商改写一遍；AI 失败时自动回落到词典结果。</div>' +
       '</div>' +
 
       '<div class="fish-presets">' +
@@ -1240,7 +1372,14 @@
       '<input class="input" id="fishManualName" placeholder="显示名称" maxlength="40">' +
       '<input class="input mono" id="fishManualId" placeholder="FishAudio 模型 ID">' +
       '<button class="btn btn-ghost btn-sm" id="btnFishManualAdd" type="button">添加</button>' +
-      '</div><div class="field-hint" style="margin-top:6px">ID 留空表示使用 FishAudio 默认音色。</div></details>' +
+      '</div>' +
+      '<div class="preset-langs" id="fishManualLangs" style="margin-top:8px">' +
+      VOICE_LANGS.map(function (x) {
+        return '<label class="switchline" title="' + esc(x[1]) + '">' +
+          '<input type="checkbox" data-lang="' + x[0] + '"> ' + esc(x[1]) + '</label>';
+      }).join('') +
+      '</div>' +
+      '<div class="field-hint" style="margin-top:6px">ID 留空表示使用 FishAudio 默认音色。勾选语言后前台音色卡会显示语言标签，勾「闽南语」或「繁體」的用户合成时会出现「转繁体朗读」开关。</div></details>' +
       '</div>' +
 
       '</div></div></div>' +
@@ -1335,9 +1474,15 @@
       '<div style="max-height:300px;overflow:auto">' +
       (voiceRes.voices.length
         ? '<table class="tbl" id="voiceAdminTable"><thead><tr><th>名称</th><th style="width:80px">时长</th>' +
-          '<th style="width:80px">大小</th><th style="width:70px">来源</th><th style="width:92px">官方发布</th><th style="width:90px">Fish 模型</th><th style="width:50px"></th></tr></thead><tbody>' +
+          '<th style="width:80px">大小</th><th style="width:70px">来源</th><th style="width:92px">官方发布</th><th style="width:90px">Fish 模型</th>' +
+          '<th style="width:130px">语言</th><th style="width:50px"></th></tr></thead><tbody>' +
           voiceRes.voices.map(function (v) {
             const src = v.source === 'record' ? '录音' : v.source === 'design' ? '文字设计' : '上传';
+            const langTags = (v.langs || []).length
+              ? v.langs.map(function (l) {
+                  return '<span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '" style="height:18px;font-size:10px">' + esc(l) + '</span>';
+                }).join(' ')
+              : '<span style="color:var(--text-3);font-size:11px">—</span>';
             return '<tr data-vid="' + v.id + '"><td style="color:var(--text)">' + esc(v.name) +
               (v.published ? ' <span class="tag tag-official" style="height:18px;font-size:10px">官方发布</span>' : '') + '</td>' +
               '<td class="mono" style="font-size:11.5px">' + (v.durationMs ? window.UI.dur(v.durationMs) : '—') + '</td>' +
@@ -1347,6 +1492,7 @@
               '" data-on="' + (v.published ? '1' : '0') + '" style="cursor:pointer">' +
               (v.published ? '取消发布' : '发布') + '</button></td>' +
               '<td style="font-size:11px;color:var(--text-3)">' + (v.fishModelId ? '已创建' : '—') + '</td>' +
+              '<td><button class="iconbtn" data-vlang="' + v.id + '" type="button" title="编辑语言标签">' + icon('globe', 11) + '</button> ' + langTags + '</td>' +
               '<td><a class="iconbtn" href="/api/tts/voices/' + v.id + '/audio" target="_blank" rel="noopener">' + icon('play', 11) + '</a></td></tr>';
           }).join('') + '</tbody></table>'
         : '<div class="empty" style="border:0">暂无样本</div>') +
@@ -1377,11 +1523,15 @@
         '<div class="fp-main"><div class="fp-name">默认音色 <span class="tag tag-accent">内置</span></div>' +
         '<div class="fp-id">无需音色 ID，由 FishAudio 自动选择</div></div></div>';
       presets.forEach(function (p, i) {
+        const langTags = (p.langs || []).map(function (l) {
+          return ' <span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '">' + esc(l) + '</span>';
+        }).join('');
         html += '<div class="fish-preset-row" data-i="' + i + '">' +
           '<button class="ref-play" data-pv="' + esc(p.refId) + '" type="button" title="试听">▶</button>' +
           '<div class="fp-main"><div class="fp-name">' + esc(p.name) +
-          (p.refId ? '' : ' <span class="tag">默认音色</span>') + '</div>' +
-          '<div class="fp-id">' + (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</div></div>' +
+          (p.refId ? '' : ' <span class="tag">默认音色</span>') + langTags + '</div>' +
+          '<div class="fp-id">' + (p.refId ? esc(p.refId) : '未填 ID · 使用默认音色') + '</div>' +
+          langToggleHTML('preset-' + i, p.langs) + '</div>' +
           '<span class="fp-ops">' +
           '<button class="iconbtn" data-pedit="' + i + '" type="button" title="重命名">' + icon('edit', 12) + '</button>' +
           '<button class="iconbtn danger" data-pdel="' + i + '" type="button" title="移除">' + icon('trash', 12) + '</button>' +
@@ -1396,6 +1546,28 @@
     }
 
     renderPresets();
+
+    // 自动识别：预置音色缺少语言标签时，静默向 FishAudio 查询一次并直接落库
+    let presetLangsSynced = false;
+    async function autoDetectPresetLangs() {
+      if (presetLangsSynced) return;
+      presetLangsSynced = true;
+      if (!presets.some(function (p) { return p.refId && !(p.langs || []).length; })) return;
+      try {
+        const r = await api.post('/api/admin/tts/fish-sync-langs', {});
+        const items = (r && r.items) || {};
+        let changed = false;
+        presets.forEach(function (p) {
+          const got = items[p.refId];
+          if (got && got.length && !(p.langs || []).length) {
+            p.langs = got.slice();
+            changed = true;
+          }
+        });
+        if (changed) renderPresets();
+      } catch (e) { /* 上游不可用时静默，不打扰配置流程 */ }
+    }
+    autoDetectPresetLangs();
 
     // ===== AI 情感标签增强 =====
     let enhanceTab = 'fish';
@@ -1710,8 +1882,34 @@
         markPresetDirty();
       }
     });
+    // 语言勾选：勾完立即写回内存并在名称旁显示标签
+    presetList.addEventListener('change', function (e) {
+      const box = e.target.closest('input[data-lang]');
+      if (!box) return;
+      const wrap = box.closest('[data-langs-for]');
+      if (!wrap) return;
+      const prefix = wrap.getAttribute('data-langs-for');
+      if (prefix.indexOf('preset-') !== 0) return;
+      const i = Number(prefix.slice(7));
+      const p = presets[i];
+      if (!p) return;
+      const lang = box.getAttribute('data-lang');
+      const checked = box.checked;
+      p.langs = p.langs || [];
+      const idx = p.langs.indexOf(lang);
+      if (checked && idx < 0) p.langs.push(lang);
+      if (!checked && idx >= 0) p.langs.splice(idx, 1);
+      const fpName = wrap.parentElement && wrap.parentElement.querySelector('.fp-name');
+      if (fpName) {
+        const tags = (p.langs || []).map(function (l) {
+          return ' <span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '">' + esc(l) + '</span>';
+        }).join('');
+        fpName.innerHTML = esc(p.name) + (p.refId ? '' : ' <span class="tag">默认音色</span>') + tags;
+      }
+      markPresetDirty();
+    });
 
-    // 手动添加：适合已经知道模型 ID 的情况
+    // 手动添加：适合已经知道模型 ID 的情况（含语言勾选）
     const manualBtn = $('#btnFishManualAdd');
     if (manualBtn) {
       manualBtn.addEventListener('click', function () {
@@ -1722,7 +1920,15 @@
           toast('这个音色 ID 已经在列表里了');
           return;
         }
-        presets.push({ name: name.slice(0, 40), refId: refId });
+        const langs = [];
+        const manualWrap = $('#fishManualLangs');
+        if (manualWrap) {
+          manualWrap.querySelectorAll('input[data-lang]:checked').forEach(function (b) {
+            langs.push(b.getAttribute('data-lang'));
+          });
+          manualWrap.querySelectorAll('input[data-lang]').forEach(function (b) { b.checked = false; });
+        }
+        presets.push({ name: name.slice(0, 40), refId: refId, langs: langs });
         $('#fishManualName').value = '';
         $('#fishManualId').value = '';
         renderPresets();
@@ -1731,10 +1937,38 @@
       });
     }
 
-    // 全部音色样本：管理员发布/取消发布公共音色
+    // 全部音色样本：管理员发布/取消发布公共音色、编辑语言标签
     const voiceAdminTable = $('#voiceAdminTable');
     if (voiceAdminTable) {
       voiceAdminTable.addEventListener('click', async function (e) {
+        const langBtn = e.target.closest('[data-vlang]');
+        if (langBtn) {
+          const id = Number(langBtn.getAttribute('data-vlang'));
+          const v = voiceRes.voices.find(function (x) { return x.id === id; });
+          if (!v) return;
+          const cur = (v.langs || []).join(',');
+          const raw = prompt('设置语言标签（逗号分隔，留空清除）\n可选：zh, zh-TW, nan, yue, en, ja', cur);
+          if (raw === null) return;
+          const langs = raw.split(/[,，\s]+/).map(function (x) { return x.trim(); })
+            .filter(function (x) { return x; });
+          try {
+            await api.patch('/api/admin/voices/' + id, { langs: langs });
+            v.langs = langs;
+            const cell = langBtn.parentElement;
+            if (cell) {
+              cell.innerHTML = '<button class="iconbtn" data-vlang="' + id + '" type="button" title="编辑语言标签">' + icon('globe', 11) + '</button> ' +
+                (langs.length
+                  ? langs.map(function (l) {
+                      return '<span class="tag ' + (l === 'nan' ? 'tag-lang-nan' : '') + '" style="height:18px;font-size:10px">' + esc(l) + '</span>';
+                    }).join(' ')
+                  : '<span style="color:var(--text-3);font-size:11px">—</span>');
+            }
+            toast('语言标签已更新', 'ok');
+          } catch (ex) {
+            toast(ex.message, 'err');
+          }
+          return;
+        }
         const btn = e.target.closest('[data-vpub]');
         if (!btn) return;
         const id = Number(btn.getAttribute('data-vpub'));
@@ -1787,8 +2021,9 @@
           apiKey: fishRaw.apiKey || '',
           models: models,
           defaultModel: fishRaw.defaultModel || '',
+          taiwaneseLLM: !!fishRaw.taiwaneseLLM,
           presets: presets.map(function (p) {
-            return { name: p.name, refId: p.refId };
+            return { name: p.name, refId: p.refId, langs: (p.langs || []).slice() };
           })
         }),
         enhance: Object.assign({}, en, enhRaw, {
@@ -1799,9 +2034,9 @@
     }
 
     async function saveTTS() {
-      const s = cfgRes.settings;
-      s.tts = collectTTS();
-      const r = await api.put('/api/admin/settings', s);
+      // 只提交 tts 段：其余设置由后端与当前配置合并。
+      // 不再整对象回写，避免本页加载时的旧快照覆盖别的页面刚保存的设置。
+      const r = await api.put('/api/admin/settings', { tts: collectTTS() });
       SETTINGS = r.settings;
       cfgRes.settings = r.settings;
       const ne = ((r.settings.tts || {}).enhance) || {};
@@ -1978,7 +2213,13 @@
           toast('这个音色已经在预置列表里了');
           return;
         }
-        presets.push({ name: item.title.replace(/\|/g, ' ').trim().slice(0, 40), refId: item.id });
+        presets.push({
+          name: item.title.replace(/\|/g, ' ').trim().slice(0, 40),
+          refId: item.id,
+          langs: (item.languages || []).filter(function (l) {
+            return VOICE_LANGS.some(function (x) { return x[0] === l; });
+          })
+        });
         renderPresets();
         markPresetDirty();
         add.disabled = true;

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jxivideo/internal/store"
@@ -58,6 +59,7 @@ func fishPresetVoices(t store.TTSConfig) []tts.ReferenceVoice {
 			Key:  fmt.Sprintf("fish:preset:%d", i+1),
 			Kind: "fish", Name: name, RefID: strings.TrimSpace(p.RefID),
 			Desc:     "FishAudio 预置音色",
+			Langs:    p.Langs,
 			Sentence: "你好，我是「" + name + "」，来自 FishAudio 音色库。希望这个声音适合你的视频。",
 		})
 	}
@@ -400,6 +402,8 @@ func (s *Server) handleCreateVoice(w http.ResponseWriter, r *http.Request) {
 	if source != "record" {
 		source = "upload"
 	}
+	// 支持的语言标签：前端勾选（zh / zh-TW / nan 等），只保留白名单内的值
+	langs := parseVoiceLangs(r.FormValue("langs"))
 	durationMs, _ := strconv.Atoi(r.FormValue("durationMs"))
 	if durationMs <= 0 || sampleMime == "audio/wav" {
 		durationMs = tts.WAVDurationMs(sample)
@@ -410,6 +414,7 @@ func (s *Server) handleCreateVoice(w http.ResponseWriter, r *http.Request) {
 
 	v, err := s.st.CreateVoice(store.Voice{
 		Name: name, Owner: owner, Mime: sampleMime, DurationMs: durationMs, Source: source,
+		Langs: langs,
 	}, sample)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db", "保存音色失败")
@@ -441,6 +446,149 @@ func (s *Server) handleRenameVoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{"ok": true})
+}
+
+// voiceLangWhitelist 语言标签白名单。nan = 闽南语/台语。
+// 覆盖 FishAudio 公共音色库会返回的常见语言，便于自动识别时直接落库。
+var voiceLangWhitelist = map[string]string{
+	"zh":    "中文",
+	"zh-TW": "繁體",
+	"nan":   "闽南语",
+	"yue":   "粤语",
+	"en":    "English",
+	"ja":    "日本語",
+	"ko":    "한국어",
+	"ru":    "Русский",
+	"es":    "Español",
+	"fr":    "Français",
+	"de":    "Deutsch",
+	"it":    "Italiano",
+	"pt":    "Português",
+	"ar":    "العربية",
+	"id":    "Indonesia",
+	"th":    "ไทย",
+	"vi":    "Tiếng Việt",
+	"tr":    "Türkçe",
+	"nl":    "Nederlands",
+	"pl":    "Polski",
+}
+
+// voiceLangOrder 语言标签的固定展示顺序。
+var voiceLangOrder = []string{
+	"zh", "zh-TW", "nan", "yue", "en", "ja", "ko", "ru", "es", "fr",
+	"de", "it", "pt", "ar", "id", "th", "vi", "tr", "nl", "pl",
+}
+
+// normalizeFishLang 把 FishAudio 返回的语言代码归一到站内白名单。
+// 兼容 zh-CN/zh-Hans → zh、zh-Hant/zh-HK → zh-TW、jp → ja、kr → ko 等写法。
+func normalizeFishLang(raw string) string {
+	l := strings.ToLower(strings.TrimSpace(raw))
+	l = strings.ReplaceAll(l, "_", "-")
+	switch l {
+	case "zh", "zh-cn", "zh-hans", "cmn", "chinese", "mandarin":
+		return "zh"
+	case "zh-tw", "zh-hant", "zh-hk", "zh-mo":
+		return "zh-TW"
+	case "nan", "zh-nan", "min-nan", "taiwanese":
+		return "nan"
+	case "yue", "zh-yue", "cantonese":
+		return "yue"
+	case "jp", "japanese":
+		return "ja"
+	case "kr", "korean":
+		return "ko"
+	case "en", "english":
+		return "en"
+	}
+	switch {
+	case strings.HasPrefix(l, "en-"):
+		return "en"
+	case strings.HasPrefix(l, "ja-"):
+		return "ja"
+	case strings.HasPrefix(l, "ko-"):
+		return "ko"
+	}
+	if _, ok := voiceLangWhitelist[l]; ok {
+		return l
+	}
+	return ""
+}
+
+// hokkienVoiceName 名称里明确写台語/閩南語的音色。FishAudio 官方 languages
+// 对这类音色经常只标 zh，后台自动识别时补一个 nan 标签，前台才会启用繁体朗读。
+func hokkienVoiceName(name string) bool {
+	l := strings.ToLower(name)
+	for _, h := range []string{"台語", "台语", "閩南語", "闽南语", "hokkien", "taiwanese"} {
+		if strings.Contains(l, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsLang(langs []string, lang string) bool {
+	for _, l := range langs {
+		if l == lang {
+			return true
+		}
+	}
+	return false
+}
+
+// parseVoiceLangs 解析逗号分隔的语言标签，只保留白名单内的值，去重。
+func parseVoiceLangs(raw string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		// 大小写归一（zh-tw -> zh-TW）
+		if part == "zh-tw" {
+			part = "zh-TW"
+		}
+		if _, ok := voiceLangWhitelist[part]; ok && !seen[part] {
+			seen[part] = true
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// handleSetVoiceLangs 更新自己克隆音色的语言标签。
+// 管理员发布的音色只能由管理端修改（PATCH /api/admin/voices/{id}）。
+func (s *Server) handleSetVoiceLangs(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.requireTTS(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Langs []string `json:"langs"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", "请求格式有误")
+		return
+	}
+	clean := []string{}
+	seen := map[string]bool{}
+	for _, l := range body.Langs {
+		if _, ok := voiceLangWhitelist[l]; !ok || seen[l] {
+			continue
+		}
+		seen[l] = true
+		clean = append(clean, l)
+	}
+	v, err := s.st.GetVoice(pathID(r))
+	if err != nil || v.Owner != owner || v.Published {
+		writeErr(w, http.StatusNotFound, "not_found", "音色不存在或已由管理员发布，不能直接修改")
+		return
+	}
+	if err := s.st.SetVoiceLangs(v.ID, clean); err != nil {
+		writeErr(w, http.StatusInternalServerError, "db", "保存语言标签失败")
+		return
+	}
+	writeOK(w, map[string]any{"ok": true, "langs": clean})
 }
 
 func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
@@ -552,6 +700,9 @@ type synthBody struct {
 	Style    string `json:"style"`
 	Format   string `json:"format"`
 	Model    string `json:"model"`
+	// Traditional 为 true 时，合成前把简体文本转成繁体。
+	// 闽南语/台语音色对繁体文本发音更准，前台在支持 nan 的音色上展示此开关。
+	Traditional bool `json:"traditional,omitempty"`
 	// 前端可选择关闭本次 AI 标签增强；不传时按后台配置默认开启。
 	Enhance *bool `json:"enhance,omitempty"`
 }
@@ -601,6 +752,21 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	enhancedText, enhanceMeta := s.applyTTSEnhance(r, cfg, provider, synthEnhanceMode(provider, body), body.Text, wantEnhance)
 	body.Text = enhancedText
 	if provider == "fish" {
+		// 台语化只对 FishAudio 有意义：先 OpenCC 字形转台湾繁体，再用台语词典
+		// 把普通话书面词换掉；后台开启 AI 台语改写时再让模型润色一遍。
+		if body.Traditional {
+			tw := tts.ToTaiwanese(tts.ToTraditionalChinese(body.Text))
+			if cfg.Fish.TaiwaneseLLM {
+				if out, meta := s.applyTaiwaneseRewrite(r, cfg, tw); meta.Applied {
+					tw = out
+				}
+			}
+			if tw != body.Text {
+				body.Text = tw
+				// 标记转换事实，前端在结果区回显台语化文本供核对
+				enhanceMeta.Notes = "traditional"
+			}
+		}
 		s.synthesizeFish(w, r, owner, cfg, body, start, enhanceMeta)
 		return
 	}
@@ -847,14 +1013,19 @@ func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID in
 		return
 	}
 	s.st.IncrCounter("renders_total", 1)
-	writeOK(w, map[string]any{
+	resp := map[string]any{
 		"render":   render,
 		"url":      "/api/tts/renders/" + strconv.FormatInt(render.ID, 10) + "/audio",
 		"ms":       elapsed,
 		"size":     len(audio),
 		"duration": render.DurationMs,
 		"enhance":  enhanceMeta,
-	})
+	}
+	// 转繁体合成时回传最终文本，前台展示供核对
+	if enhanceMeta.Notes == "traditional" {
+		resp["finalText"] = text
+	}
+	writeOK(w, resp)
 }
 
 func writeTTSUpstreamErr(w http.ResponseWriter, err error) {
@@ -1235,4 +1406,117 @@ func (s *Server) handleAdminFishVoices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{"items": items})
+}
+
+// handleAdminFishSyncLangs 自动识别 FishAudio 预置音色支持的语言并写回配置。
+// 默认只处理缺少标签的条目；force=true 时重新识别全部。识别失败或返回空语言时保留原值。
+func (s *Server) handleAdminFishSyncLangs(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Force  bool     `json:"force"`
+		RefIDs []string `json:"refIds"`
+	}
+	_ = readJSON(r, &body)
+
+	cfg := s.st.Settings().TTS
+	if !cfg.Fish.Enabled || strings.TrimSpace(cfg.Fish.APIKey) == "" {
+		writeErr(w, http.StatusBadRequest, "fish", "FishAudio 未启用或未配置 Key")
+		return
+	}
+	fc := s.fishClient(cfg)
+
+	want := map[string]bool{}
+	for _, id := range body.RefIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = true
+		}
+	}
+	ids := make([]string, 0, len(cfg.Fish.Presets))
+	seen := map[string]bool{}
+	for _, p := range cfg.Fish.Presets {
+		id := strings.TrimSpace(p.RefID)
+		if id == "" || seen[id] {
+			continue
+		}
+		if !body.Force && len(p.Langs) > 0 {
+			continue
+		}
+		if len(want) > 0 && !want[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		writeOK(w, map[string]any{"items": map[string][]string{}, "synced": 0, "failed": 0, "total": 0})
+		return
+	}
+
+	type result struct {
+		id    string
+		langs []string
+		err   error
+	}
+	results := make([]result, len(ids))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			raw, err := fc.ModelLanguages(ctx, id)
+			if err != nil {
+				results[i] = result{id: id, err: err}
+				return
+			}
+			langs := make([]string, 0, len(raw))
+			got := map[string]bool{}
+			for _, v := range raw {
+				if n := normalizeFishLang(v); n != "" && !got[n] {
+					got[n] = true
+					langs = append(langs, n)
+				}
+			}
+			results[i] = result{id: id, langs: langs}
+		}(i, id)
+	}
+	wg.Wait()
+
+	found := map[string][]string{}
+	failed := 0
+	for _, r := range results {
+		if r.err != nil {
+			failed++
+			continue
+		}
+		if len(r.langs) > 0 {
+			found[r.id] = r.langs
+		}
+	}
+	synced := 0
+	if len(found) > 0 {
+		_ = s.st.UpdateSettings(func(c *store.Settings) {
+			for i := range c.TTS.Fish.Presets {
+				id := strings.TrimSpace(c.TTS.Fish.Presets[i].RefID)
+				langs, ok := found[id]
+				if !ok {
+					continue
+				}
+				if hokkienVoiceName(c.TTS.Fish.Presets[i].Name) && !containsLang(langs, "nan") {
+					langs = append(langs, "nan")
+				}
+				c.TTS.Fish.Presets[i].Langs = langs
+				synced++
+			}
+		})
+	}
+	writeOK(w, map[string]any{
+		"items":  found,
+		"synced": synced,
+		"failed": failed,
+		"total":  len(ids),
+	})
 }

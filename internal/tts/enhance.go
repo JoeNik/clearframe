@@ -34,6 +34,8 @@ type EnhanceRequest struct {
 	Text        string
 	MaxTokens   int
 	Temperature float64
+	// SkipTagCheck 为 true 时跳过表演标签校验，用于台语改写等纯文本改写任务。
+	SkipTagCheck bool
 }
 
 // ModelListRequest 拉取供应商模型列表所需的连接信息。
@@ -129,6 +131,7 @@ func (e *Enhancer) Rewrite(ctx context.Context, req EnhanceRequest) (string, err
 	}
 
 	system, user := buildEnhanceInput(req.Prompt, text, req.Provider)
+	requireTags := !req.SkipTagCheck
 	var payload []byte
 	switch req.Format {
 	case EnhanceFormatOpenAIChat:
@@ -148,7 +151,7 @@ func (e *Enhancer) Rewrite(ctx context.Context, req EnhanceRequest) (string, err
 		if err != nil {
 			return "", err
 		}
-		return parseOpenAIChatText(payload, req.Provider)
+		return parseOpenAIChatText(payload, req.Provider, requireTags)
 
 	case EnhanceFormatOpenAIResponses:
 		body := openAIResponsesRequest{
@@ -163,7 +166,7 @@ func (e *Enhancer) Rewrite(ctx context.Context, req EnhanceRequest) (string, err
 		if err != nil {
 			return "", err
 		}
-		return parseOpenAIResponsesText(payload, req.Provider)
+		return parseOpenAIResponsesText(payload, req.Provider, requireTags)
 
 	case EnhanceFormatAnthropic:
 		body := anthropicMessagesRequest{
@@ -181,7 +184,7 @@ func (e *Enhancer) Rewrite(ctx context.Context, req EnhanceRequest) (string, err
 		if err != nil {
 			return "", err
 		}
-		return parseAnthropicText(payload, req.Provider)
+		return parseAnthropicText(payload, req.Provider, requireTags)
 
 	default:
 		return "", errors.New("未知的 AI 供应商协议")
@@ -414,7 +417,7 @@ func extractEnhanceError(payload []byte) string {
 	return ""
 }
 
-func parseOpenAIChatText(payload []byte, provider string) (string, error) {
+func parseOpenAIChatText(payload []byte, provider string, requireTags bool) (string, error) {
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -436,7 +439,7 @@ func parseOpenAIChatText(payload []byte, provider string) (string, error) {
 	msg := out.Choices[0].Message
 	var text string
 	if json.Unmarshal(msg.Content, &text) == nil {
-		return finalizeEnhancedText(text, provider)
+		return finalizeEnhancedText(text, provider, requireTags)
 	}
 	var parts []struct {
 		Type string `json:"type"`
@@ -450,7 +453,7 @@ func parseOpenAIChatText(payload []byte, provider string) (string, error) {
 			}
 		}
 		if strings.TrimSpace(b.String()) != "" {
-			return finalizeEnhancedText(b.String(), provider)
+			return finalizeEnhancedText(b.String(), provider, requireTags)
 		}
 	}
 	if strings.TrimSpace(msg.Refusal) != "" {
@@ -459,7 +462,7 @@ func parseOpenAIChatText(payload []byte, provider string) (string, error) {
 	return "", errors.New("AI 供应商没有返回可用文本")
 }
 
-func parseOpenAIResponsesText(payload []byte, provider string) (string, error) {
+func parseOpenAIResponsesText(payload []byte, provider string, requireTags bool) (string, error) {
 	var out struct {
 		OutputText string `json:"output_text"`
 		Output     []struct {
@@ -476,7 +479,7 @@ func parseOpenAIResponsesText(payload []byte, provider string) (string, error) {
 		return "", errors.New("AI 供应商返回了无法解析的内容")
 	}
 	if strings.TrimSpace(out.OutputText) != "" {
-		return finalizeEnhancedText(out.OutputText, provider)
+		return finalizeEnhancedText(out.OutputText, provider, requireTags)
 	}
 	var b strings.Builder
 	for _, item := range out.Output {
@@ -495,10 +498,10 @@ func parseOpenAIResponsesText(payload []byte, provider string) (string, error) {
 		}
 		return "", errors.New("AI 供应商没有返回可用文本")
 	}
-	return finalizeEnhancedText(b.String(), provider)
+	return finalizeEnhancedText(b.String(), provider, requireTags)
 }
 
-func parseAnthropicText(payload []byte, provider string) (string, error) {
+func parseAnthropicText(payload []byte, provider string, requireTags bool) (string, error) {
 	var out struct {
 		Content []struct {
 			Type string `json:"type"`
@@ -524,10 +527,10 @@ func parseAnthropicText(payload []byte, provider string) (string, error) {
 		}
 		return "", errors.New("AI 供应商没有返回可用文本")
 	}
-	return finalizeEnhancedText(b.String(), provider)
+	return finalizeEnhancedText(b.String(), provider, requireTags)
 }
 
-func finalizeEnhancedText(raw, provider string) (string, error) {
+func finalizeEnhancedText(raw, provider string, requireTags bool) (string, error) {
 	text := cleanEnhancedText(raw)
 	if text == "" {
 		return "", errors.New("AI 供应商返回了空文本")
@@ -535,7 +538,7 @@ func finalizeEnhancedText(raw, provider string) (string, error) {
 	if utf8.RuneCountInString(text) > 20000 {
 		return "", errors.New("AI 返回文本过长")
 	}
-	if !hasPerformanceTag(text, provider) {
+	if requireTags && !hasPerformanceTag(text, provider) {
 		return "", errors.New("AI 返回的文本没有包含可用的表演标签")
 	}
 	return text, nil

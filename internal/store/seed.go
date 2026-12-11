@@ -270,9 +270,167 @@ func dyzzInterface() Interface {
 	}
 }
 
+// xhsjxInterface 本站自实现的本地能力：「小红书无水印解析」，直连小红书笔记页解析。
+func xhsjxInterface() Interface {
+	return Interface{
+		Slug: "xhsjx", Name: "小红书无水印解析", Category: "parse",
+		Method: "GET", Path: "/v1/xhsjx", UpstreamPath: "/v1/xhsjx",
+		Summary:         "小红书图文、视频、实况笔记无水印解析，支持分享文案、xhslink 短链和笔记链接",
+		Description:     "粘贴小红书 App 分享文案、xhslink 短链、笔记链接或 24 位笔记 ID，返回无水印原图、实况视频、原始视频及多画质备选，附作者与点赞/评论/收藏/分享数据。\n\n由本站直连小红书笔记页解析，不经上游转发，返回统一JSON格式3.0（与抖音解析一致）。仅支持公开笔记；仅自己可见或需登录的笔记无法解析。若平台临时风控，稍后重试即可。",
+		Params:          []Param{p("url", "string", true, "", "小红书分享文案、短链、笔记链接或笔记 ID")},
+		BodyExample:     "url=http://xhslink.com/a/xxxxxx",
+		ResponseExample: "{\n  \"code\": 200,\n  \"msg\": \"解析成功\",\n  \"data\": {\n    \"type\": \"image\",\n    \"title\": \"示例笔记\",\n    \"desc\": \"示例描述\",\n    \"author\": {\"name\": \"示例作者\", \"id\": \"user_001\", \"avatar\": \"https://...\"},\n    \"cover\": \"https://sns-img-bd.xhscdn.com/...\",\n    \"url\": \"\",\n    \"images\": [\"https://sns-img-bd.xhscdn.com/...\"],\n    \"live_photo\": [],\n    \"publish_time\": \"2025-01-01 00:00:00\",\n    \"extra\": {\"note_id\": \"64b0...\", \"tags\": [\"旅行\"], \"statistics\": {\"digg_count\": 12000, \"comment_count\": 10, \"share_count\": 3, \"collect_count\": 50}}\n  }\n}",
+		PricingMode:     "free", Price: 0.0, PriceUnit: "次",
+		RequiresLogin: false, Status: "online", LatencyMs: 0, Popularity: 0,
+		Tags: []string{"去水印", "免费"}, Sort: 15,
+		IsLocal: true,
+	}
+}
+
+// istXhsInterface 起零数据（api.istero.com）上游能力：「小红书笔记详情」。
+// 由本站包装转发：鉴权/额度/统一输出都在本站网关完成，Token 不下发。
+func istXhsInterface() Interface {
+	return Interface{
+		Slug: "istxhs", Name: "小红书笔记详情【起零数据】", Category: "parse",
+		Method: "GET", Path: "/v1/istxhs", UpstreamPath: "/v1/istxhs",
+		Summary:         "经起零数据通道解析小红书笔记，作为本站自研解析的备用线路",
+		Description:     "粘贴小红书分享文案、xhslink 短链或笔记链接，经上游「起零数据」(api.istero.com) 解析笔记的标题、描述、图片列表、作者与互动数据，返回统一 JSON 3.0 格式。\n\n与「小红书无水印解析」（本站自研、不耗额度）互为备份：自研线路被平台风控时可切换本能力。本能力消耗起零数据每日额度，额度用尽当天会提示暂停使用。",
+		Params:          []Param{p("url", "string", true, "", "小红书分享文案、短链或笔记链接")},
+		BodyExample:     "url=http://xhslink.com/a/xxxxxx",
+		ResponseExample: "{\n  \"code\": 200,\n  \"msg\": \"解析成功\",\n  \"data\": {\n    \"type\": \"image\",\n    \"title\": \"示例笔记\",\n    \"desc\": \"示例描述\",\n    \"author\": {\"name\": \"示例作者\", \"id\": \"user_001\", \"avatar\": \"https://...\"},\n    \"cover\": \"https://...\",\n    \"images\": [\"https://...\"],\n    \"extra\": {\"source\": \"istero\", \"statistics\": {\"digg_count\": 1200}}\n  }\n}",
+		PricingMode:     "free", Price: 0.0, PriceUnit: "次",
+		RequiresLogin: false, Status: "online", LatencyMs: 0, Popularity: 0,
+		Tags: []string{"去水印", "起零数据"}, Sort: 16,
+		IsLocal: true,
+	}
+}
+
+// istVideoInterface 起零数据上游能力：「全平台短视频解析 V2」。
+func istVideoInterface() Interface {
+	return Interface{
+		Slug: "istvideo", Name: "全平台短视频解析 V2【起零数据】", Category: "parse",
+		Method: "GET", Path: "/v1/istvideo", UpstreamPath: "/v1/istvideo",
+		Summary:         "经起零数据通道解析抖音/快手等上百款平台短视频，多清晰度备选",
+		Description:     "粘贴短视频分享链接或文案，经上游「起零数据」(api.istero.com) 的全平台解析 V2 接口解析，覆盖上百款主流平台，返回无水印视频直链、封面、图集与多清晰度备选线路，统一 JSON 3.0 格式。\n\n与站内各平台自研/常规解析通道互为备份。本能力消耗起零数据每日额度，额度用尽当天会提示暂停使用。",
+		Params:          []Param{p("url", "string", true, "", "短视频分享链接或分享文案")},
+		BodyExample:     "url=https://v.douyin.com/xxxxxx/",
+		ResponseExample: "{\n  \"code\": 200,\n  \"msg\": \"解析成功\",\n  \"data\": {\n    \"type\": \"video\",\n    \"title\": \"示例视频\",\n    \"cover\": \"https://...\",\n    \"url\": \"https://...\",\n    \"video_backup\": [{\"label\": \"1280P(线路二)\", \"url\": \"https://...\"}],\n    \"extra\": {\"source\": \"istero\"}\n  }\n}",
+		PricingMode:     "free", Price: 0.0, PriceUnit: "次",
+		RequiresLogin: false, Status: "online", LatencyMs: 0, Popularity: 0,
+		Tags: []string{"去水印", "起零数据"}, Sort: 17,
+		IsLocal: true,
+	}
+}
+
+// istPagesSeed 起零数据 10 个适配页的接口定义。api 包的 istpages.go 是行为实现（路由/转发），
+// 这里是能力目录里的展示定义，两边用同一组 slug。
+func istPagesSeed() []Interface {
+	return []Interface{
+		{Slug: "baidutop", Name: "百度热搜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/baidutop",
+			Summary:     "百度实时热搜榜，含排名、描述、热度与搜索直达链接",
+			Description: "抓取百度实时热搜榜前 50 条，每条带排名、标题、摘要、缩略图、热度值与百度搜索直达链接。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 130, IsLocal: true},
+		{Slug: "qqnews", Name: "腾讯新闻热点【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/qqnews",
+			Summary:     "腾讯新闻热点榜，含媒体来源、阅读/点赞/评论数与封面",
+			Description: "腾讯新闻热点榜前 50 条，每条带标题、摘要、作者媒体（名称/简介/认证）、封面、阅读数、点赞、评论与原文链接。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 131, IsLocal: true},
+		{Slug: "goldprice", Name: "今日金价【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/goldprice",
+			Summary:     "上金所贵金属行情：黄金延期、AU9999、沪铂等实时价格与涨跌幅",
+			Description: "上海黄金交易所主要品种的实时行情：现价、涨跌幅、最高/最低/开盘/昨收，含黄金延期、迷你黄金延期、AU9999、沪金95、沪铂95 等。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"行情", "起零数据"}, Sort: 132, IsLocal: true},
+		{Slug: "doubanmovie", Name: "豆瓣新片榜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/doubanmovie",
+			Summary:     "豆瓣近期口碑榜：评分、人数、年份/类型/导演主演一句话副标题",
+			Description: "豆瓣最近热门电影口碑榜，每部带评分（星级/分值/评价人数）、一句话副标题（年份/地区/类型/导演/主演）与条目页链接，新片有标记。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"影视", "起零数据"}, Sort: 133, IsLocal: true},
+		{Slug: "epicfree", Name: "Epic 免费游戏【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/epicfree",
+			Summary:     "Epic 每周限免游戏清单：标题、描述、宣传图与上架时间",
+			Description: "Epic 商城当前限免与即将免费的游戏：标题、描述、宣传图（不同尺寸）、发布/结束时间，lang 可选 cn/en。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{p("lang", "string", false, "cn", "语言：cn 中文（默认）/ en 英文")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"游戏", "起零数据"}, Sort: 134, IsLocal: true},
+		{Slug: "holiday", Name: "节假日查询【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/holiday",
+			Summary:     "按年查询法定节假日与调休安排（2014-2027）",
+			Description: "查询指定年份的法定节假日名称与放假/调休时间列表，不填年份默认查当年。2014-2027 年可用。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{p("year", "int", false, "当年", "年份，2014-2027，默认当年")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"生活", "起零数据"}, Sort: 135, IsLocal: true},
+		{Slug: "kuaidi", Name: "快递追踪【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/kuaidi",
+			Summary:     "快递物流轨迹查询：揽收/运输/派送/签收全程时间线",
+			Description: "输入快递公司编码与单号，返回物流状态（运输中/已揽收/疑难件/已签收/已退签/派件中/清关中/已拒签）与逐条轨迹（时间+内容）。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{p("com", "string", true, "", "快递公司编码，如 zhongtong、yunda、debang、yuantong、shunfeng"), p("num", "string", true, "", "快递单号")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"生活", "起零数据"}, Sort: 136, IsLocal: true},
+		{Slug: "foodcal", Name: "食物卡路里【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/foodcal",
+			Summary:     "查询食物热量（每 100g），支持模糊搜索与翻页",
+			Description: "按食物名称模糊搜索热量数据，返回每 100g 卡路里，支持分页浏览。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{p("food", "string", true, "", "食物名称，如 榴莲"), p("page", "int", false, "1", "页数，默认第 1 页")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"健康", "起零数据"}, Sort: 137, IsLocal: true},
+		{Slug: "qrcode", Name: "二维码生成【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/qrcode",
+			Summary:     "把链接或文本生成二维码图片，直接在页面里展示与保存",
+			Description: "输入任意文本或链接，返回 base64 二维码图片，页面内直接预览。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{p("text", "string", true, "", "要生成二维码的内容：链接、文本均可")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"工具", "起零数据"}, Sort: 138, IsLocal: true},
+		{Slug: "fxrate", Name: "汇率换算【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/fxrate",
+			Summary:     "实时汇率换算：输入金额与两种币种，双向结果一起给",
+			Description: "输入金额、原始币种与目标币种，返回兑换结果与 A⇄B 双向快捷提示及汇率更新时间。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params:      []Param{p("price", "float", true, "", "金额，如 500"), p("form", "string", true, "", "原始币种代码，如 USD"), p("to", "string", true, "", "目标币种代码，如 CNY")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"金融", "起零数据"}, Sort: 139, IsLocal: true},
+		// ---- 第二批 20 个 ----
+		{Slug: "dyhot", Name: "抖音热点榜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/dyhot",
+			Summary: "抖音实时热点榜：排名、热度值与搜索直达链接", Description: "抖音实时热点前 50 条，带热度值与抖音搜索直达链接。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 140, IsLocal: true},
+		{Slug: "bilihot", Name: "B站热搜榜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/bilihot",
+			Summary: "B站搜索热榜：当前最热的搜索词与直达链接", Description: "bilibili 搜索热榜前 50 条，带排名与搜索直达链接。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 141, IsLocal: true},
+		{Slug: "kshot", Name: "快手热榜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/kshot",
+			Summary: "快手实时热榜：带封面与热度", Description: "快手实时热点前 50 条，带封面缩略图。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 142, IsLocal: true},
+		{Slug: "tiebahot", Name: "贴吧热议【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/tiebahot",
+			Summary: "百度贴吧热议榜：话题、摘要与讨论数", Description: "贴吧热议话题，带摘要、封面与讨论人数。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 143, IsLocal: true},
+		{Slug: "sohot", Name: "360热搜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/sohot",
+			Summary: "360 搜索实时热点：标题、摘要、热度", Description: "360 搜索实时热点榜前 50 条。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"热榜", "起零数据"}, Sort: 144, IsLocal: true},
+		{Slug: "wynews", Name: "网易新闻热点【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/wynews",
+			Summary: "网易新闻热点：标题、来源媒体、发布时间与配图", Description: "网易新闻热点榜，带来源媒体、发布时间、配图与原文链接。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"资讯", "起零数据"}, Sort: 145, IsLocal: true},
+		{Slug: "weather", Name: "天气查询【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/weather",
+			Summary: "和风天气实时天气：温度/体感/风力/湿度/降水", Description: "输入城市名，返回和风天气实时观测：温度、体感、天气现象、风向风速、湿度、降水量等。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("city", "string", true, "", "城市名称，如 长沙")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"生活", "起零数据"}, Sort: 146, IsLocal: true},
+		{Slug: "oilprice", Name: "今日油价【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/oilprice",
+			Summary: "按省份/城市查 92/95/98/0 号柴油实时油价与涨幅", Description: "输入省份或城市名，返回当地 92/95/98 号汽油与 0 号柴油价格及较上次调价涨幅。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("keyword", "string", true, "", "省份或城市名称，如 成都")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"生活", "起零数据"}, Sort: 147, IsLocal: true},
+		{Slug: "boxoffice", Name: "全球票房榜【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/boxoffice",
+			Summary: "全球影史票房总榜：票房、上映年份", Description: "全球影史票房排名前 50，票房单位为亿美元。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"影视", "起零数据"}, Sort: 148, IsLocal: true},
+		{Slug: "steamfree", Name: "Steam喜加一【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/steamfree",
+			Summary: "Steam 限免情报：标题、简介与领取教程链接", Description: "IT之家整理的 Steam 限免（喜加一）资讯列表，带封面与原文链接。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"游戏", "起零数据"}, Sort: 149, IsLocal: true},
+		{Slug: "quake", Name: "地震查询【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/quake",
+			Summary: "历史地震记录：按震级/时间段筛选，带经纬度与地点", Description: "查询历史地震记录，可按最低震级与时间段筛选，返回震级、时间、经纬度、深度与发生地点，支持分页。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("m", "string", false, "", "最低震级，如 3.1"), p("startTime", "string", true, "", "开始日期，如 2024-01-01"), p("endTime", "string", false, "", "结束日期"), p("page", "int", false, "1", "页数")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"数据", "起零数据"}, Sort: 150, IsLocal: true},
+		{Slug: "steamstats", Name: "Steam在线人数【起零数据】", Category: "data", Method: "GET", Path: "/v1/ist/steamstats",
+			Summary: "Steam 当前/今日峰值在线人数与 24h 走势", Description: "Steam 平台当前在线、今日最低/最高在线与近 24 小时逐半小时走势。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"游戏", "起零数据"}, Sort: 151, IsLocal: true},
+		{Slug: "md5", Name: "MD5加密【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/md5",
+			Summary: "把任意文本转成 MD5 摘要", Description: "输入任意文本，返回 32 位小写 MD5 摘要。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("text", "string", true, "", "要加密的内容")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"开发", "起零数据"}, Sort: 152, IsLocal: true},
+		{Slug: "sslcert", Name: "SSL证书检查【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/sslcert",
+			Summary: "查域名 HTTPS 证书：签发者、有效期、主体信息", Description: "输入域名，返回 SSL 证书序列号、签发时间、到期时间与主体（国家/省/组织/CN）信息。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("domain", "string", true, "", "域名，如 baidu.com")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"开发", "起零数据"}, Sort: 153, IsLocal: true},
+		{Slug: "whois", Name: "Whois查询【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/whois",
+			Summary: "查域名 Whois：注册商、注册/到期时间、状态", Description: "输入顶级域名，返回注册商、注册日期、到期日期、域名状态与注册人邮箱等公开信息。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("domain", "string", true, "", "顶级域名，如 baidu.com")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"开发", "起零数据"}, Sort: 154, IsLocal: true},
+		{Slug: "domaincheck", Name: "域名注册查询【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/domaincheck",
+			Summary: "查域名是否可注册、是否溢价、价格与备案支持", Description: "输入域名查询注册状态：是否已被注册、是否溢价域名、注册/续费价格、是否支持备案。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("domain", "string", true, "", "域名，如 baidu.com")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"开发", "起零数据"}, Sort: 155, IsLocal: true},
+		{Slug: "ipquery", Name: "IP归属地【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/ipquery",
+			Summary: "查 IP 归属：省市区 + 经纬度", Description: "输入 IPv4 地址，返回省/市/区、行政区划代码与经纬度。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("ip", "string", true, "", "IPv4 地址")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"开发", "起零数据"}, Sort: 156, IsLocal: true},
+		{Slug: "university", Name: "高校查询【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/university",
+			Summary: "全国高校库：按名称/城市搜，带 985/211/双一流标记", Description: "按高校名称或所在地模糊搜索全国高校，返回办学性质、类型、是否 985/211/双一流等信息，支持分页。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("name", "string", false, "", "高校名称或所在地，如 杭州"), p("page", "int", false, "1", "页数")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"教育", "起零数据"}, Sort: 157, IsLocal: true},
+		{Slug: "drivingexam", Name: "驾考题库【起零数据】", Category: "tool", Method: "GET", Path: "/v1/ist/drivingexam",
+			Summary: "科目一/四题库：按关键词搜题，带选项与答案", Description: "按关键词搜索驾考题目（科目一/科目四），返回题干、四个选项与正确答案，支持分页刷题。\n\n数据来自上游「起零数据」(api.istero.com)，消耗其每日额度。",
+			Params: []Param{p("keyword", "string", true, "", "题干关键词"), p("page", "int", false, "1", "页数")}, PricingMode: "free", PriceUnit: "次", Status: "online", Tags: []string{"教育", "起零数据"}, Sort: 158, IsLocal: true},
+	}
+}
+
 // seedLocalInterfaces 老库升级补种：只补缺失的本地能力，不覆盖已有配置
 func (s *Store) seedLocalInterfaces() error {
-	local := []Interface{dyzzInterface()}
+	local := []Interface{dyzzInterface(), xhsjxInterface(), istXhsInterface(), istVideoInterface()}
+	local = append(local, istPagesSeed()...)
 	for _, it := range local {
 		var n int
 		if err := s.db.QueryRow(`SELECT COUNT(1) FROM interfaces WHERE slug = ?`, it.Slug).Scan(&n); err != nil {

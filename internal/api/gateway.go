@@ -144,6 +144,15 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	if it.Category == "parse" {
 		noteAction(r, "parse")
 	}
+	// 两套数据源平行启停：关闭后对应能力整体下线（包括直连网关调用）
+	if !capVisible(cfg, it) {
+		if isIstSlug(it.Slug) {
+			gwError(w, http.StatusServiceUnavailable, "ist_disabled", "起零数据能力已被管理员停用")
+		} else {
+			gwError(w, http.StatusServiceUnavailable, "upstream_disabled", "上游转发能力已被管理员停用")
+		}
+		return
+	}
 	if it.Status == "offline" {
 		gwError(w, http.StatusServiceUnavailable, "interface_offline", "该接口已下线")
 		return
@@ -438,7 +447,17 @@ func (s *Server) localCapability(slug string) func(w http.ResponseWriter, r *htt
 	switch slug {
 	case "dyzz":
 		return s.handleDyzz
+	case "xhsjx":
+		return s.handleXhsjx
+	case "istxhs":
+		return s.handleIstXhs
+	case "istvideo":
+		return s.handleIstVideo
 	default:
+		// 起零数据 10 个适配页（baidutop/qqnews/goldprice/...）统一入口
+		if _, ok := istPageBySlug(slug); ok {
+			return s.handleIstPage
+		}
 		return nil
 	}
 }

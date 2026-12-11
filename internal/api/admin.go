@@ -153,18 +153,107 @@ func (s *Server) handleAdminDeleteCategory(w http.ResponseWriter, r *http.Reques
 
 // ---------- 设置 ----------
 
+// maskSecret 只保留前后 4 位，避免 Cookie 等凭据明文回显到后台页面
+func maskSecret(v string) string {
+	r := []rune(v)
+	if len(r) == 0 {
+		return ""
+	}
+	if len(r) <= 12 {
+		return "****"
+	}
+	return string(r[:4]) + "****" + string(r[len(r)-4:])
+}
+
+// istTokensMasked 多行 Token 逐行脱敏（每行一个 istero 账号的 token）
+func istTokensMasked(v string) string {
+	lines := strings.Split(v, "\n")
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, maskSecret(strings.TrimSpace(l)))
+	}
+	return strings.Join(out, "\n")
+}
+
+func maskedSettings(c store.Settings) store.Settings {
+	c.XhsCookie = maskSecret(c.XhsCookie)
+	c.IstTokens = istTokensMasked(c.IstTokens)
+	c.IstToken = maskSecret(c.IstToken)
+	c.UpstreamKey = maskSecret(c.UpstreamKey)
+	c.DouyinSidecarKey = maskSecret(c.DouyinSidecarKey)
+	c.SMTPPass = maskSecret(c.SMTPPass)
+	c.TTS.APIKey = maskSecret(c.TTS.APIKey)
+	for i := range c.TTS.Fish.Presets {
+		// 预置音色不含密钥，跳过
+		_ = i
+	}
+	for i := range c.TTS.Enhance.Providers {
+		c.TTS.Enhance.Providers[i].APIKey = maskSecret(c.TTS.Enhance.Providers[i].APIKey)
+	}
+	return c
+}
+
+// preserveSecrets 保存时统一兜底：所有凭据字段若提交的是空值或脱敏值（含 "****"），
+// 一律保留旧值，只有明确填了新值或 "clear" 才生效。
+// 背景：后台多个保存路径（设置页、TTS 页、Token 探测按钮）都会整对象回写 settings，
+// 任一页面的表单快照里带着脱敏值/旧空值，没有这层保护就会把真实密钥覆盖掉。
+func preserveSecrets(cfg *store.Settings, old store.Settings) {
+	keepStrict := func(newVal *string, oldVal string) {
+		v := strings.TrimSpace(*newVal)
+		switch {
+		case strings.EqualFold(v, "clear"):
+			*newVal = ""
+		case v == "" || strings.Contains(v, "****"):
+			*newVal = oldVal
+		default:
+			*newVal = v
+		}
+	}
+	keepStrict(&cfg.XhsCookie, old.XhsCookie)
+	keepStrict(&cfg.IstTokens, old.IstTokens)
+	keepStrict(&cfg.IstToken, old.IstToken)
+	keepStrict(&cfg.UpstreamKey, old.UpstreamKey)
+	keepStrict(&cfg.DouyinSidecarKey, old.DouyinSidecarKey)
+	keepStrict(&cfg.SMTPPass, old.SMTPPass)
+	keepStrict(&cfg.TTS.APIKey, old.TTS.APIKey)
+	keepStrict(&cfg.PlaygroundKey, old.PlaygroundKey)
+	// AI 标签增强供应商密钥：按 ID 对位保留
+	oldProv := map[string]string{}
+	for _, p := range old.TTS.Enhance.Providers {
+		oldProv[p.ID] = p.APIKey
+	}
+	for i := range cfg.TTS.Enhance.Providers {
+		p := &cfg.TTS.Enhance.Providers[i]
+		if v := strings.TrimSpace(p.APIKey); v == "" || strings.Contains(v, "****") {
+			if o, ok := oldProv[p.ID]; ok {
+				p.APIKey = o
+			}
+		}
+	}
+	// FishAudio
+	if v := strings.TrimSpace(cfg.TTS.Fish.APIKey); v == "" || strings.Contains(v, "****") {
+		cfg.TTS.Fish.APIKey = old.TTS.Fish.APIKey
+	}
+}
+
 func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, map[string]any{"settings": s.st.Settings()})
+	writeOK(w, map[string]any{
+		"settings":    maskedSettings(s.st.Settings()),
+		"isteroQuota": s.istUpstreamInfo(),
+	})
 }
 
 func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request) {
 	// 以当前配置为底再覆盖表单字段：后台页面只提交自己展示的字段，
 	// 若不合并会把定时同步状态、每日额度等未展示配置清空。
 	cfg := s.st.Settings()
+	old := cfg
 	if err := readJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请求格式有误: "+err.Error())
 		return
 	}
+	// 所有凭据字段统一保护：提交空值/脱敏值视为未修改，填 clear 表示清空
+	preserveSecrets(&cfg, old)
 	if strings.TrimSpace(cfg.SiteName) == "" {
 		cfg.SiteName = "清影 ClearFrame"
 	}
@@ -255,7 +344,19 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 		if len([]rune(name)) > 40 {
 			name = string([]rune(name)[:40])
 		}
-		presets = append(presets, store.FishVoicePreset{Name: name, RefID: strings.TrimSpace(p.RefID)})
+		// 语言标签必须原样保留并按白名单清洗：早期重建时漏掉 Langs，
+		// 导致后台每次保存都把预置音色的多语言标签清空。
+		langs := make([]string, 0, len(p.Langs))
+		seen := map[string]bool{}
+		for _, l := range p.Langs {
+			l = strings.TrimSpace(l)
+			if _, ok := voiceLangWhitelist[l]; !ok || seen[l] {
+				continue
+			}
+			seen[l] = true
+			langs = append(langs, l)
+		}
+		presets = append(presets, store.FishVoicePreset{Name: name, RefID: strings.TrimSpace(p.RefID), Langs: langs})
 		if len(presets) >= 100 {
 			break
 		}
@@ -272,7 +373,10 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "db", "保存失败")
 		return
 	}
-	writeOK(w, map[string]any{"settings": s.st.Settings()})
+	writeOK(w, map[string]any{
+		"settings":    maskedSettings(s.st.Settings()),
+		"isteroQuota": s.istUpstreamInfo(),
+	})
 }
 
 // ---------- 广告位 ----------
@@ -477,7 +581,7 @@ func (s *Server) handleAdminVoices(w http.ResponseWriter, r *http.Request) {
 		"total": len(voices), "voiceBytes": sumSize(voices)})
 }
 
-// handleAdminUpdateVoice 管理员发布/取消发布公共克隆音色。
+// handleAdminUpdateVoice 管理员更新公共克隆音色：发布状态与语言标签。
 // 只有管理员路由会到达这里；发布前确认样本音频仍然存在。
 func (s *Server) handleAdminUpdateVoice(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
@@ -487,21 +591,41 @@ func (s *Server) handleAdminUpdateVoice(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Published *bool `json:"published"`
+		Published *bool     `json:"published"`
+		Langs     *[]string `json:"langs"`
 	}
-	if err := readJSON(r, &body); err != nil || body.Published == nil {
-		writeErr(w, http.StatusBadRequest, "bad_request", "请提供 published 字段")
+	if err := readJSON(r, &body); err != nil ||
+		(body.Published == nil && body.Langs == nil) {
+		writeErr(w, http.StatusBadRequest, "bad_request", "请提供 published 或 langs 字段")
 		return
 	}
-	if *body.Published && !v.HasAudio {
-		writeErr(w, http.StatusBadRequest, "no_audio", "该音色没有可用样本，不能发布")
-		return
+	if body.Published != nil {
+		if *body.Published && !v.HasAudio {
+			writeErr(w, http.StatusBadRequest, "no_audio", "该音色没有可用样本，不能发布")
+			return
+		}
+		if err := s.st.SetVoicePublished(v.ID, *body.Published); err != nil {
+			writeErr(w, http.StatusInternalServerError, "db", "更新发布状态失败")
+			return
+		}
+		v.Published = *body.Published
 	}
-	if err := s.st.SetVoicePublished(v.ID, *body.Published); err != nil {
-		writeErr(w, http.StatusInternalServerError, "db", "更新发布状态失败")
-		return
+	if body.Langs != nil {
+		clean := []string{}
+		seen := map[string]bool{}
+		for _, l := range *body.Langs {
+			if _, ok := voiceLangWhitelist[l]; !ok || seen[l] {
+				continue
+			}
+			seen[l] = true
+			clean = append(clean, l)
+		}
+		if err := s.st.SetVoiceLangs(v.ID, clean); err != nil {
+			writeErr(w, http.StatusInternalServerError, "db", "更新语言标签失败")
+			return
+		}
+		v.Langs = clean
 	}
-	v.Published = *body.Published
 	writeOK(w, map[string]any{"voice": v})
 }
 

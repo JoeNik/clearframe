@@ -87,7 +87,17 @@ func (s *Server) handlePublicInterfaces(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, "db", "读取接口列表失败")
 		return
 	}
-	writeOK(w, map[string]any{"items": list, "total": total})
+	// 数据源总开关：关闭起零数据 / 外部上游时，对应能力从目录中整体隐藏
+	vis := make([]store.Interface, 0, len(list))
+	for _, it := range list {
+		if capVisible(cfg, it) {
+			vis = append(vis, it)
+		}
+	}
+	if offset == 0 {
+		total = len(vis)
+	}
+	writeOK(w, map[string]any{"items": vis, "total": total})
 }
 
 func (s *Server) handlePublicInterface(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +116,12 @@ func (s *Server) handlePublicInterface(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "接口不存在")
 		return
+	}
+	if !capVisible(cfg, it) {
+		if u, ok := s.currentUser(r); !ok || u.Role != "admin" {
+			writeErr(w, http.StatusNotFound, "not_found", "接口不存在或已停止服务")
+			return
+		}
 	}
 	if it.Status != "online" {
 		if u, ok := s.currentUser(r); !ok || u.Role != "admin" {
@@ -167,6 +183,10 @@ func (s *Server) handlePlayground(w http.ResponseWriter, r *http.Request) {
 	it, err := s.st.GetInterface(req.Slug)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "接口不存在")
+		return
+	}
+	if !capVisible(cfg, it) {
+		writeErr(w, http.StatusNotFound, "not_found", "接口不存在或已停止服务")
 		return
 	}
 	if it.Status != "online" {

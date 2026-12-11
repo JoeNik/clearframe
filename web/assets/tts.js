@@ -11,15 +11,27 @@
     renders: [],
     selVoices: new Set(),
     selRenders: new Set(),
-    voice: null,          // 当前选中的音色 {kind, key, name, provider, voice?/hint?/refId?/voiceId?}
+    voice: null,          // 当前选中的音色 {kind, key, name, provider, voice?/hint?/refId?/voiceId?/langs?}
     src: 'upload',
-    pending: null,        // {blob, name, source, durationMs}
+    pending: null,        // {blob, name, source, durationMs, langs}
     pendingUrl: null,
     style: '',
     search: '',
+    traditional: false,   // 合成前把简体文本转成繁体（闽南语音色更准）
     enhanceOn: true,      // AI 情感标签，默认开启；管理员未配置时自动隐藏
     collapsed: loadCollapsedGroups()
   };
+
+  // 语言标签展示名
+  const LANG_LABELS = { 'zh': '中文', 'zh-TW': '繁體', 'nan': '闽南语', 'en': 'EN', 'ja': 'JA', 'yue': '粤语' };
+  function langLabel(l) { return LANG_LABELS[l] || String(l || '').toUpperCase(); }
+  // 当前音色是否支持「转繁体朗读」：闽南语或繁体标签
+  function traditionalUsable() {
+    const v = state.voice;
+    if (!v || state.provider !== 'fish') return false;
+    const langs = v.langs || (v.raw && v.raw.langs) || [];
+    return langs.indexOf('nan') >= 0 || langs.indexOf('zh-TW') >= 0;
+  }
 
   function loadCollapsedGroups() {
     try { return JSON.parse(localStorage.getItem('cf-tts-groups') || '{}') || {}; } catch (e) { return {}; }
@@ -59,6 +71,8 @@
       nameEl.textContent = '尚未选择';
       const meta = $('#nowVoiceMeta');
       if (meta) meta.textContent = '从左侧目录挑一个音色';
+      updateTraditionalUI();
+      updateEnhanceUI();
       return;
     }
     nameEl.textContent = v.name;
@@ -68,7 +82,21 @@
     if (v.kind === 'clone' && v.voiceId) meta += ' · ' + providerLabel(state.provider) + ' 合成';
     const metaEl = $('#nowVoiceMeta');
     if (metaEl) metaEl.textContent = meta;
+    updateTraditionalUI();
     updateEnhanceUI();
+  }
+
+  // 「转繁体朗读」开关：只在 FishAudio 供应商 + 音色标注闽南语/繁体时出现
+  function updateTraditionalUI() {
+    const row = $('#tradOpt');
+    const hint = $('#tradHint');
+    if (!row) return;
+    const usable = traditionalUsable();
+    row.classList.toggle('hidden', !usable);
+    if (!usable) return;
+    const input = $('#tradMode');
+    if (input) input.checked = state.traditional;
+    if (hint) hint.textContent = '简转台湾繁体 + 台语词改写，FishAudio 闽南语音色更准';
   }
 
   // AI 情感标签：只有后台启用、供应商已配置、当前供应商也开启时才出现。
@@ -454,6 +482,12 @@
     fd.append('name', name);
     fd.append('source', state.pending.source);
     fd.append('durationMs', String(state.pending.durationMs || 0));
+    // 语言标签：勾选后前台会显示标签并解锁「转繁体朗读」
+    const langs = [];
+    $$('#cloneLangs input[type=checkbox]:checked').forEach(function (c) {
+      if (c.value) langs.push(c.value);
+    });
+    fd.append('langs', langs.join(','));
 
     try {
       const res = await fetch('/api/tts/voices', { method: 'POST', body: fd, credentials: 'same-origin' });
@@ -528,18 +562,23 @@
     } else {
       grid.innerHTML = mine.map(function (v) {
         const sel = state.selVoices.has(v.id) ? ' sel' : '';
+        const langTags = (v.langs || []).map(function (l) {
+          return '<span class="tag' + (l === 'nan' ? ' tag-lang-nan' : '') + '">' + esc(langLabel(l)) + '</span>';
+        }).join(' ');
         return '<div class="voice-item' + sel + '" data-id="' + v.id + '">' +
           '<div class="row1">' +
           '<input type="checkbox" class="vsel" data-id="' + v.id + '"' + (sel ? ' checked' : '') +
           ' style="accent-color:var(--accent)">' +
           '<span class="nm" title="' + esc(v.name) + '">' + esc(v.name) + '</span>' +
           '<span class="ops">' +
+          '<button class="iconbtn" data-act="langs" data-id="' + v.id + '" title="语言标签">' + icon('globe', 12) + '</button>' +
           '<button class="iconbtn" data-act="rename" data-id="' + v.id + '" title="重命名">' + icon('edit', 12) + '</button>' +
           '<button class="iconbtn danger" data-act="del" data-id="' + v.id + '" title="删除">' + icon('trash', 12) + '</button>' +
           '</span></div>' +
           '<div class="meta"><span>' + (v.durationMs ? dur(v.durationMs) : '—') + '</span>' +
           '<span>' + bytes(v.size) + '</span>' +
-          '<span>' + (v.source === 'record' ? '录音' : v.source === 'design' ? '文字设计' : '上传') + '</span></div>' +
+          '<span>' + (v.source === 'record' ? '录音' : v.source === 'design' ? '文字设计' : '上传') + '</span>' +
+          '<span>' + (langTags || '未标注语言') + '</span></div>' +
           '<audio preload="none" controls src="/api/tts/voices/' + v.id + '/audio"></audio>' +
           '</div>';
       }).join('');
@@ -569,6 +608,7 @@
       style: isFish ? '' : state.style,
       format: 'wav',
       provider: state.provider,
+      traditional: !!(isFish && state.traditional && traditionalUsable()),
       enhance: !!(state.enhanceOn && enhanceUsable())
     };
     const sel = state.voice;
@@ -633,9 +673,20 @@
       const vname = last.render.voiceName || '';
       const model = last.render.model || '';
       const enh = last.enhance || {};
-      const enhTag = enh.applied
+      const tradOn = enh.notes === 'traditional' && last.finalText;
+      const tradBox = $('#tradFinal');
+      if (tradBox) {
+        if (tradOn) {
+          tradBox.classList.remove('hidden');
+          $('#tradFinalBody').textContent = last.finalText;
+        } else {
+          tradBox.classList.add('hidden');
+        }
+      }
+      const enhTag = (enh.applied
         ? ' · <span class="tag tag-ai">AI 标签</span>'
-        : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '');
+        : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
+        (tradOn ? ' · <span class="tag tag-lang-nan">已转繁体</span>' : '');
       $('#synthMeta').innerHTML = '<span style="color:var(--text)">' + esc(vname) + '</span>' +
         (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
         ' · ' + dur(last.duration) + ' · ' + bytes(last.size) +
@@ -689,7 +740,9 @@
           (v.durationMs ? dur(v.durationMs) + ' · ' : '') + bytes(v.size) +
           ' · 点 ▶ 听样本，点卡片选用',
         sex: '', demoUrl: '/api/tts/voices/' + v.id + '/audio', voiceId: v.id,
-        badge: v.published ? '官方' : '', published: !!v.published
+        langs: v.langs || [],
+        badge: v.published ? '官方' : '', published: !!v.published,
+        raw: v
       };
     });
   }
@@ -789,12 +842,17 @@
 
   function voiceCardHTML(v) {
     const on = !!(state.voice && state.voice.key === v.key);
+    const langTags = (v.langs || []).map(function (l) {
+      return ' <span class="tag' + (l === 'nan' ? ' tag-lang-nan' : '') + '" title="支持 ' + esc(langLabel(l)) + '">' +
+        esc(langLabel(l)) + '</span>';
+    }).join('');
     return '<div class="ref-card' + (on ? ' sel' : '') + '" data-key="' + esc(v.key) +
       '" tabindex="0" role="button" aria-pressed="' + (on ? 'true' : 'false') + '" title="点击选用">' +
       '<button class="ref-play" data-key="' + esc(v.key) + '" title="试听" aria-label="试听 ' + esc(v.name) + '">▶</button>' +
       '<div class="ref-main">' +
       '<div class="ref-name">' + esc(v.name) +
       (v.sex ? ' <span class="tag">' + esc(v.sex) + (v.lang ? ' · ' + esc(v.lang.toUpperCase()) : '') + '</span>' : '') +
+      langTags +
       (v.badge ? '<span class="tag ' + (v.badge === '原创' ? 'tag-accent' : v.badge === '官方' ? 'tag-official' : '') + '">' + esc(v.badge) + '</span>' : '') + '</div>' +
       '<div class="ref-desc">' + esc(v.desc) + '</div>' +
       '</div></div>';
@@ -941,8 +999,8 @@
     if (enabled.indexOf(state.provider) < 0) state.provider = enabled[0];
     box.classList.toggle('hidden', enabled.length < 2);
     box.innerHTML = enabled.map(function (p) {
-      return '<button data-provider="' + p + '" class="' + (p === state.provider ? 'on' : '') + '"' +
-        (enabled.length === 1 ? ' disabled' : '') + '>' + providerLabel(p) + '</button>';
+      return '<button data-provider="' + esc(p) + '" class="' + (p === state.provider ? 'on' : '') + '"' +
+        (enabled.length === 1 ? ' disabled' : '') + '>' + esc(providerLabel(p)) + '</button>';
     }).join('');
     // 只剩一个供应商时不再占一整行 tab，但要在目录里保留来源提示
     const label = $('#providerLabel');
@@ -998,6 +1056,21 @@
   }
 
   // ================= 克隆弹层 =================
+  // 弹窗与浏览器历史联动：返回键 / 手机侧滑先关闭弹窗，而不是离开页面
+  let dlgHistory = false;
+  function pushDlgState() {
+    try { history.pushState({ ttsDlg: 1 }, ''); dlgHistory = true; } catch (_) {}
+  }
+  function popDlgState() {
+    if (dlgHistory) { dlgHistory = false; history.back(); }
+  }
+  window.addEventListener('popstate', function () {
+    if (!dlgHistory) return;
+    dlgHistory = false;
+    closeCloneDialog(true);
+    closeDesignDialog(true);
+  });
+
   function cloneDialogEsc(e) {
     if (e.key === 'Escape') closeCloneDialog();
   }
@@ -1006,6 +1079,7 @@
     const dlg = $('#cloneDialog');
     if (!dlg) return;
     cloneLastFocus = document.activeElement;
+    if (dlg.classList.contains('hidden')) pushDlgState();
     dlg.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', cloneDialogEsc);
@@ -1015,9 +1089,10 @@
     });
   }
 
-  function closeCloneDialog() {
+  function closeCloneDialog(fromPop) {
     const dlg = $('#cloneDialog');
     if (!dlg || dlg.classList.contains('hidden')) return;
+    if (fromPop !== true) popDlgState();
     if (recorder && recorder.state === 'recording') stopRec();
     ['#filePlayer', '#recPlayer'].forEach(function (sel) {
       const p = $(sel);
@@ -1053,6 +1128,7 @@
     setDesignStatus('#designStatus', '');
     setDesignStatus('#designSaveStatus', '');
     $('#designResults').classList.add('hidden');
+    if (dlg.classList.contains('hidden')) pushDlgState();
     dlg.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', designDialogEsc);
@@ -1062,9 +1138,10 @@
     });
   }
 
-  function closeDesignDialog() {
+  function closeDesignDialog(fromPop) {
     const dlg = $('#designDialog');
     if (!dlg || dlg.classList.contains('hidden')) return;
+    if (fromPop !== true) popDlgState();
     stopDesignAudio();
     dlg.classList.add('hidden');
     document.body.style.overflow = '';
@@ -1460,6 +1537,25 @@
           await loadVoices();
           toast('已重命名', 'ok');
         } catch (err) { toast(err.message, 'err'); }
+      } else if (act === 'langs') {
+        const v = state.voices.find(function (x) { return x.id === id; });
+        if (!v) return;
+        const cur = new Set(v.langs || []);
+        const list = [['zh', '中文'], ['zh-TW', '繁體'], ['nan', '闽南语'], ['yue', '粤语'], ['en', 'English'], ['ja', '日本語']];
+        const msg = list.map(function (x) {
+          return (cur.has(x[0]) ? '●' : '○') + ' ' + x[1] + '（' + x[0] + '）';
+        }).join('\n') + '\n\n输入要支持的语言代码，逗号分隔（例如 nan,zh）。输入 0 清空。';
+        const input = prompt(msg, (v.langs || []).join(','));
+        if (input === null) return;
+        const langs = input.trim() === '0'
+          ? []
+          : input.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        try {
+          await api.patch('/api/tts/voices/' + id + '/langs', { langs: langs });
+          await loadVoices();
+          renderVoicePicker();
+          toast(langs.length ? '语言标签已更新：' + langs.join('、') : '已清空语言标签', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
       }
     });
     $('#voiceSelAll').addEventListener('change', function (e) {
@@ -1552,6 +1648,24 @@
     $('#enhanceMode').addEventListener('change', function (e) {
       state.enhanceOn = !!e.target.checked;
     });
+    const tradMode = $('#tradMode');
+    if (tradMode) {
+      tradMode.addEventListener('change', function (e) {
+        state.traditional = !!e.target.checked;
+      });
+    }
+    const btnTradCopy = $('#btnTradCopy');
+    if (btnTradCopy) {
+      btnTradCopy.addEventListener('click', function () {
+        const t = $('#tradFinalBody').textContent;
+        if (!t) return;
+        navigator.clipboard.writeText(t).then(function () {
+          toast('繁体文本已复制', 'ok');
+        }, function () {
+          toast('复制失败，请手动选择复制', 'err');
+        });
+      });
+    }
 
     $('#btnSynth').addEventListener('click', synthesize);
     $('#btnRefreshRenders').addEventListener('click', loadRenders);

@@ -17,11 +17,13 @@ import (
 
 // ttsEnhanceMeta 返回给前台的标签增强结果。原因码只用于界面提示，
 // 不包含供应商错误详情；后台「测试」接口才返回可诊断的错误。
+// Notes 附加转换备注：traditional 表示本次合成前做了简转繁。
 type ttsEnhanceMeta struct {
 	Attempted bool   `json:"attempted"`
 	Applied   bool   `json:"applied"`
 	Ms        int64  `json:"ms,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	Notes     string `json:"notes,omitempty"`
 }
 
 func enhanceConfigured(e store.TTSEnhanceConfig) bool {
@@ -142,6 +144,56 @@ func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider,
 	})
 	meta.Ms = time.Since(start).Milliseconds()
 	if err != nil {
+		meta.Reason = "failed"
+		return text, meta
+	}
+	if utf8.RuneCountInString(out) > cfg.MaxChars {
+		meta.Reason = "too_long"
+		return text, meta
+	}
+	meta.Applied = true
+	return out, meta
+}
+
+// taiwaneseRewritePrompt 固定的台语口语改写提示词（来自实测有效的方案）。
+const taiwaneseRewritePrompt = `把下面這段話改寫成台灣閩南語口語，保持繁體字。
+意思、數字、地名、人名一個都不能改。
+多用「佇、閣、佮、遮、嘛、真濟、保庇、出世」這些台語詞，
+不要保留「這裡、誕生、始建於、絡繹不絕」這類普通話書面詞。
+只輸出改寫後的文本，不要解釋。`
+
+// applyTaiwaneseRewrite 用已配置的 AI 供应商把繁体文本进一步改写成台语口语。
+// 任何失败都原样返回（调用方保留词典转换结果），不阻断合成。
+func (s *Server) applyTaiwaneseRewrite(r *http.Request, cfg store.TTSConfig, text string) (string, ttsEnhanceMeta) {
+	var meta ttsEnhanceMeta
+	e := cfg.Enhance
+	ai, ok := e.ActiveConfig()
+	if !ok || strings.TrimSpace(ai.BaseURL) == "" ||
+		strings.TrimSpace(ai.Model) == "" || strings.TrimSpace(ai.APIKey) == "" {
+		return text, meta
+	}
+	timeout := time.Duration(ai.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	meta.Attempted = true
+	start := time.Now()
+	out, err := tts.NewEnhancer(timeout).Rewrite(ctx, tts.EnhanceRequest{
+		Format:       ai.Format,
+		BaseURL:      ai.BaseURL,
+		APIKey:       ai.APIKey,
+		Model:        ai.Model,
+		Provider:     "fish",
+		Prompt:       taiwaneseRewritePrompt,
+		Text:         text,
+		MaxTokens:    ai.MaxTokens,
+		Temperature:  ai.Temperature,
+		SkipTagCheck: true,
+	})
+	meta.Ms = time.Since(start).Milliseconds()
+	if err != nil || strings.TrimSpace(out) == "" {
 		meta.Reason = "failed"
 		return text, meta
 	}

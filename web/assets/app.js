@@ -40,7 +40,8 @@
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5h.01"/>',
     alert: '<path d="M12 4 2.5 20h19L12 4Z"/><path d="M12 10v4"/><path d="M12 17.5h.01"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
-    wave: '<path d="M4 12h2"/><path d="M8 8v8"/><path d="M12 5v14"/><path d="M16 9v6"/><path d="M20 11v2"/>'
+    wave: '<path d="M4 12h2"/><path d="M8 8v8"/><path d="M12 5v14"/><path d="M16 9v6"/><path d="M20 11v2"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18a13.5 13.5 0 0 1 0-18Z"/>'
   };
 
   function icon(name, size) {
@@ -55,6 +56,15 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+
+  // 链接白名单：只放行 http(s)/blob 与站内相对路径，拦截 javascript:/data:/vbscript: 等
+  function safeHref(u) {
+    const s = String(u == null ? '' : u).trim();
+    if (!s) return 'about:blank';
+    if (/^(https?:|blob:)/i.test(s)) return s;
+    if (/^\/(?!\/)/.test(s) || /^\.{0,2}\//.test(s)) return s;
+    return 'about:blank';
   }
 
   // ---------- toast ----------
@@ -322,7 +332,7 @@
   }
 
   window.UI = {
-    $: $, $$: $$, icon: icon, esc: esc, toast: toast, api: api,
+    $: $, $$: $$, icon: icon, esc: esc, safeHref: safeHref, toast: toast, api: api,
     money: money, priceText: priceText, bytes: bytes, ms: ms, dur: dur, timeAgo: timeAgo,
     copy: copy, highlightJSON: highlightJSON, highlightCode: highlightCode,
     renderHeader: renderHeader, renderFooter: renderFooter, renderAds: renderAds,

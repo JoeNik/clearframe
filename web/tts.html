@@ -97,6 +97,10 @@
           <div class="composer-opts">
             <label class="switchline"><input type="checkbox" id="batchMode"> 按行批量</label>
             <span class="field-hint" id="batchHint">长文本会按标点分段合成后拼接</span>
+            <label class="switchline trad-opt hidden" id="tradOpt" title="先转台湾繁体，再用台语词改写；FishAudio 闽南语音色会更接近台语发音">
+              <input type="checkbox" id="tradMode"> 台語化朗讀
+            </label>
+            <span class="field-hint hidden" id="tradHint"></span>
             <label class="switchline enhance-opt hidden" id="enhanceOpt" title="让 AI 自动加入情绪、停顿和语气标签">
               <input type="checkbox" id="enhanceMode" checked> AI 情感标签
             </label>
@@ -121,6 +125,10 @@
             <a class="btn btn-ghost btn-xs" id="btnDlOne" href="#" download>下载 WAV</a>
           </div>
           <audio id="synthPlayer" controls preload="none"></audio>
+          <div class="trad-final hidden" id="tradFinal">
+            <div class="trad-final-head">台語化文本（自動轉換，供核對）<button class="btn btn-quiet btn-xs" id="btnTradCopy" type="button">复制</button></div>
+            <div class="trad-final-body" id="tradFinalBody"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -331,6 +339,32 @@
       <div class="field" style="margin:14px 0 0">
         <label for="voiceName">音色名称</label>
         <input class="input" id="voiceName" placeholder="例如：我的声音 / 主播小美" maxlength="40">
+      </div>
+      <div class="field" style="margin:12px 0 0">
+        <label>支持的语言</label>
+        <div class="clone-langs" id="cloneLangs">
+          <label class="switchline"><input type="checkbox" value="zh"> 中文</label>
+          <label class="switchline"><input type="checkbox" value="zh-TW"> 繁體</label>
+          <label class="switchline"><input type="checkbox" value="nan"> 闽南语</label>
+          <label class="switchline"><input type="checkbox" value="yue"> 粤语</label>
+          <label class="switchline"><input type="checkbox" value="en"> English</label>
+          <label class="switchline"><input type="checkbox" value="ja"> 日本語</label>
+          <label class="switchline"><input type="checkbox" value="ko"> 한국어</label>
+          <label class="switchline"><input type="checkbox" value="ru"> Русский</label>
+          <label class="switchline"><input type="checkbox" value="es"> Español</label>
+          <label class="switchline"><input type="checkbox" value="fr"> Français</label>
+          <label class="switchline"><input type="checkbox" value="de"> Deutsch</label>
+          <label class="switchline"><input type="checkbox" value="it"> Italiano</label>
+          <label class="switchline"><input type="checkbox" value="pt"> Português</label>
+          <label class="switchline"><input type="checkbox" value="ar"> العربية</label>
+          <label class="switchline"><input type="checkbox" value="id"> Indonesia</label>
+          <label class="switchline"><input type="checkbox" value="th"> ไทย</label>
+          <label class="switchline"><input type="checkbox" value="vi"> Tiếng Việt</label>
+          <label class="switchline"><input type="checkbox" value="tr"> Türkçe</label>
+          <label class="switchline"><input type="checkbox" value="nl"> Nederlands</label>
+          <label class="switchline"><input type="checkbox" value="pl"> Polski</label>
+        </div>
+        <div class="field-hint">按实际会说的话勾选；标注「闽南语」后，用 FishAudio 合成时会出现「台語化朗讀」开关，简体文本自动转台湾繁体并替换台语词，发音更接近台语。</div>
       </div>
     </div>
     <div class="modal-foot">

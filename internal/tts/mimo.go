@@ -58,17 +58,18 @@ var StylePresets = []struct {
 // 设计音色全部由文字描述生成，是本站原创的人设风格，
 // 不模仿、不冒充任何真实人物（真人声音受声音权益保护，未经授权不得克隆）。
 type ReferenceVoice struct {
-	Key      string `json:"key"`
-	Kind     string `json:"kind"` // preset | design
-	Name     string `json:"name"`
-	Desc     string `json:"desc"`
-	Sex      string `json:"sex"`
-	Lang     string `json:"lang"`
-	Voice    string `json:"voice,omitempty"` // preset：官方音色名
-	Hint     string `json:"hint,omitempty"`  // design：音色描述
-	RefID    string `json:"refId,omitempty"` // fish：FishAudio 模型 ID，空为默认音色
-	Sentence string `json:"sentence"`        // 试听台词
-	Demo     bool   `json:"demo"`            // 试听音频是否已缓存（由 API 层填充）
+	Key      string   `json:"key"`
+	Kind     string   `json:"kind"` // preset | design
+	Name     string   `json:"name"`
+	Desc     string   `json:"desc"`
+	Sex      string   `json:"sex"`
+	Lang     string   `json:"lang"`
+	Voice    string   `json:"voice,omitempty"` // preset：官方音色名
+	Hint     string   `json:"hint,omitempty"`  // design：音色描述
+	RefID    string   `json:"refId,omitempty"` // fish：FishAudio 模型 ID，空为默认音色
+	Langs    []string `json:"langs,omitempty"` // 支持的语言标签（zh / zh-TW / nan 等）
+	Sentence string   `json:"sentence"`        // 试听台词
+	Demo     bool     `json:"demo"`            // 试听音频是否已缓存（由 API 层填充）
 }
 
 // referenceDesigns 原创设计音色（design 模式）

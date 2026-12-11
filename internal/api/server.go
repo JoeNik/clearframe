@@ -30,6 +30,9 @@ type Server struct {
 	mux       *http.ServeMux
 	syncMu    sync.Mutex
 	assetVer  string
+	// 起零数据多 Token 调度：当日失败的 token 记下来换下一个，跨天自动清理
+	istTokMu  sync.Mutex
+	istBadTok map[string]bool
 }
 
 // New 构造服务
@@ -39,13 +42,14 @@ func New(st *store.Store, assets embed.FS) *Server {
 		log.Fatalf("加载静态资源失败: %v", err)
 	}
 	s := &Server{
-		st:       st,
-		web:      sub,
-		limiter:  newIPLimiter(),
-		guard:    newLoginGuard(),
-		guest:    newDayCounter(),
-		trustFwd: os.Getenv("TRUST_PROXY") == "1",
-		assetVer: assetVersion(mustSub(sub, "assets")),
+		st:        st,
+		web:       sub,
+		limiter:   newIPLimiter(),
+		guard:     newLoginGuard(),
+		guest:     newDayCounter(),
+		trustFwd:  os.Getenv("TRUST_PROXY") == "1",
+		assetVer:  assetVersion(mustSub(sub, "assets")),
+		istBadTok: map[string]bool{},
 	}
 	s.routes()
 	go s.housekeeping()
@@ -64,9 +68,7 @@ func (s *Server) routes() {
 
 	// ---- 页面 ----
 	m.HandleFunc("GET /{$}", s.page("index.html"))
-	m.HandleFunc("GET /cap/{slug}", s.featurePage("cap.html", func(c store.Settings) bool {
-		return c.CapabilitiesEnabled
-	}, "能力目录已被管理员关闭"))
+	m.HandleFunc("GET /cap/{slug}", s.capPage())
 	m.HandleFunc("GET /interface/{slug}", s.redirectTo("/cap/{slug}"))
 	m.HandleFunc("GET /console", s.page("console.html"))
 	m.HandleFunc("GET /authors", s.featurePage("authors.html", func(c store.Settings) bool {
@@ -136,6 +138,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/tts/voices", s.handleListVoices)
 	m.HandleFunc("POST /api/tts/voices", s.handleCreateVoice)
 	m.HandleFunc("PATCH /api/tts/voices/{id}", s.handleRenameVoice)
+	m.HandleFunc("PATCH /api/tts/voices/{id}/langs", s.handleSetVoiceLangs)
 	m.HandleFunc("GET /api/tts/voices/{id}/audio", s.handleVoiceAudio)
 	m.HandleFunc("POST /api/tts/voices/delete", s.handleDeleteVoices)
 	m.HandleFunc("POST /api/tts/voices/clear", s.handleClearVoices)
@@ -183,6 +186,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/admin/voices", adm(s.handleAdminVoices))
 	m.HandleFunc("PATCH /api/admin/voices/{id}", adm(s.handleAdminUpdateVoice))
 	m.HandleFunc("GET /api/admin/tts/fish-voices", adm(s.handleAdminFishVoices))
+	m.HandleFunc("POST /api/admin/tts/fish-sync-langs", adm(s.handleAdminFishSyncLangs))
 	m.HandleFunc("GET /api/admin/tts/fish-demo", adm(s.handleAdminFishDemo))
 	m.HandleFunc("GET /api/admin/tts/enhance/defaults", adm(s.handleAdminEnhanceDefaults))
 	m.HandleFunc("POST /api/admin/tts/enhance/models", adm(s.handleAdminEnhanceModels))
@@ -194,6 +198,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/admin/keys/{id}", adm(s.handleAdminDeleteKey))
 	m.HandleFunc("GET /api/admin/usage", adm(s.handleAdminUsage))
 	m.HandleFunc("GET /api/admin/upstream/probe", adm(s.handleUpstreamProbe))
+	m.HandleFunc("GET /api/admin/istero/check", adm(s.handleIstCheck))
 	m.HandleFunc("POST /api/admin/sync", adm(s.handleAdminSync))
 
 	// ---- 静态资源 ----
@@ -210,7 +215,7 @@ func (s *Server) routes() {
 			writeErr(w, http.StatusNotFound, "not_found", "接口不存在")
 			return
 		}
-		s.page("404.html")(w, r)
+		s.page("404.html")(&fixedStatusWriter{ResponseWriter: w, code: http.StatusNotFound}, r)
 	})
 }
 
@@ -220,6 +225,28 @@ func mustSub(f fs.FS, dir string) fs.FS {
 		log.Fatalf("静态子目录缺失: %v", err)
 	}
 	return sub
+}
+
+// fixedStatusWriter 让兜底页面带上指定状态码（默认 Write 会隐式写 200）
+type fixedStatusWriter struct {
+	http.ResponseWriter
+	code    int
+	written bool
+}
+
+func (w *fixedStatusWriter) WriteHeader(code int) {
+	if w.written {
+		return
+	}
+	w.written = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *fixedStatusWriter) Write(b []byte) (int, error) {
+	if !w.written {
+		w.WriteHeader(w.code)
+	}
+	return w.ResponseWriter.Write(b)
 }
 
 // noDir 禁止目录列表
@@ -259,21 +286,44 @@ func (s *Server) featurePage(name string, enabled func(store.Settings) bool, mes
 	page := s.page(name)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !enabled(s.st.Settings()) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusNotFound)
-			io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8">`+
-				`<meta name="viewport" content="width=device-width,initial-scale=1">`+
-				`<title>功能未开启</title>`+
-				`<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#f1f4ef;color:#0d1411;font-family:system-ui,sans-serif">`+
-				`<div style="text-align:center;padding:32px"><div style="display:inline-flex;align-items:center;gap:9px"><span style="display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#c6f24e;color:#11170b;font:800 10px/1 ui-monospace,monospace;letter-spacing:-.02em">CF</span><span style="font:600 11px/1 ui-monospace,monospace;letter-spacing:.14em;color:#5e6b63">CLEARFRAME</span></div>`+
-				`<h1 style="margin:22px 0 10px;font-size:28px;letter-spacing:-.035em">`+esc(message)+`</h1>`+
-				`<p style="margin:0 0 26px;color:#617068;font-size:14px">需要时请联系站点管理员开启。</p>`+
-				`<a href="/" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:10px;background:#0d1411;color:#f1f4ef;text-decoration:none;font-size:14px">返回首页</a></div>`+
-				`</body></html>`)
+			renderFeatureOff(w, message)
 			return
 		}
 		page(w, r)
 	}
+}
+
+// capPage 能力详情页入口：除目录总开关外，还要按数据源总开关
+// （起零数据 / 外部上游）下线对应能力页，直接访问返回功能未开启页。
+func (s *Server) capPage() http.HandlerFunc {
+	page := s.page("cap.html")
+	return func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.st.Settings()
+		if !cfg.CapabilitiesEnabled {
+			renderFeatureOff(w, "能力目录已被管理员关闭")
+			return
+		}
+		if it, err := s.st.GetInterface(r.PathValue("slug")); err == nil && !capVisible(cfg, it) {
+			renderFeatureOff(w, "该能力已停止服务")
+			return
+		}
+		page(w, r)
+	}
+}
+
+// renderFeatureOff 渲染「功能未开启」占位页
+func renderFeatureOff(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8">`+
+		`<meta name="viewport" content="width=device-width,initial-scale=1">`+
+		`<title>功能未开启</title>`+
+		`<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#f1f4ef;color:#0d1411;font-family:system-ui,sans-serif">`+
+		`<div style="text-align:center;padding:32px"><div style="display:inline-flex;align-items:center;gap:9px"><span style="display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#c6f24e;color:#11170b;font:800 10px/1 ui-monospace,monospace;letter-spacing:-.02em">CF</span><span style="font:600 11px/1 ui-monospace,monospace;letter-spacing:.14em;color:#5e6b63">CLEARFRAME</span></div>`+
+		`<h1 style="margin:22px 0 10px;font-size:28px;letter-spacing:-.035em">`+esc(message)+`</h1>`+
+		`<p style="margin:0 0 26px;color:#617068;font-size:14px">需要时请联系站点管理员开启。</p>`+
+		`<a href="/" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:10px;background:#0d1411;color:#f1f4ef;text-decoration:none;font-size:14px">返回首页</a></div>`+
+		`</body></html>`)
 }
 
 // redirectTo 生成 302 跳转，用于兼容旧链接（如 /interface/{slug} → /cap/{slug}）

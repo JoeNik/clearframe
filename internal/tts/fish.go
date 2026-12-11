@@ -484,3 +484,22 @@ func (c *FishClient) ListPublicVoices(ctx context.Context, q string, page int) (
 	}
 	return res, nil
 }
+
+// ModelLanguages 查询单个公共音色支持的语言代码（后台自动标注预置音色用）。
+func (c *FishClient) ModelLanguages(ctx context.Context, id string) ([]string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errors.New("缺少音色 ID")
+	}
+	payload, err := c.do(ctx, http.MethodGet, "/model/"+url.PathEscape(id), nil, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Languages []string `json:"languages"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, errors.New("FishAudio 音色详情返回了无法解析的内容")
+	}
+	return out.Languages, nil
+}

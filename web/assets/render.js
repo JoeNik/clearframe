@@ -2,7 +2,7 @@
    供首页解析与能力页共用。window.RENDER.show(el, data, opts) 一把梭。 */
 (function () {
   'use strict';
-  const { esc, icon, copy, toast, bytes, api } = window.UI;
+  const { esc, icon, copy, toast, bytes, api, safeHref } = window.UI;
 
   // ---------- 数值 ----------
   function num(n) {
@@ -41,23 +41,25 @@
     if (type === 'image' && Array.isArray(m.images) && m.images.length) {
       body = '<div class="media-grid">' + m.images.map(function (u, i) {
         const src = typeof u === 'string' ? u : (u.url || '');
-        return '<a class="media-item" href="' + esc(src) + '" target="_blank" rel="noopener">' +
-          '<img src="' + esc(src) + '" loading="lazy" alt="图 ' + (i + 1) + '">' +
+        return '<a class="media-item" href="' + esc(safeHref(src)) + '" target="_blank" rel="noopener">' +
+          '<img src="' + esc(src) + '" loading="lazy" alt="图 ' + (i + 1) + '" referrerpolicy="no-referrer">' +
           '<span class="media-idx">' + (i + 1) + '</span></a>';
       }).join('') + '</div>';
     } else if (m.url) {
+      // 抖音等 CDN 校验 Referer：带本站 Referer 返回 403，不带才能 206 播放
       body = '<div class="media-player">' +
-        (m.cover ? '<img class="media-cover" src="' + esc(m.cover) + '" alt="">' : '') +
-        '<video class="media-video" src="' + esc(m.url) + '" controls playsinline preload="metadata"' +
-        (m.cover ? ' poster="' + esc(m.cover) + '"' : '') + '></video></div>';
+        (m.cover ? '<img class="media-cover" src="' + esc(m.cover) + '" alt="" referrerpolicy="no-referrer">' : '') +
+        '<video class="media-video" src="' + esc(m.url) + '" controls playsinline preload="metadata" referrerpolicy="no-referrer"' +
+        (m.cover ? ' poster="' + esc(m.cover) + '"' : '') + '></video>' +
+        '<div class="media-fail hidden">视频无法在页面内播放（可能链接已过期或受平台限制），请点「下载无水印视频」或在新标签页打开。</div></div>';
     } else if (m.cover) {
-      body = '<div class="media-player"><img class="media-cover solo" src="' + esc(m.cover) + '" alt=""></div>';
+      body = '<div class="media-player"><img class="media-cover solo" src="' + esc(m.cover) + '" alt="" referrerpolicy="no-referrer"></div>';
     }
 
     const backups = (m.video_backup || []).filter(function (b) { return b && b.url; });
     const actions = [];
     if (m.url) {
-      actions.push('<a class="btn btn-primary" href="' + esc(m.url) + '" target="_blank" rel="noopener" download>' +
+      actions.push('<a class="btn btn-primary" href="' + esc(safeHref(m.url)) + '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" download>' +
         icon('download', 15) + ' 下载无水印视频</a>');
     }
     if (Array.isArray(m.images) && m.images.length) {
@@ -72,14 +74,14 @@
     if (backups.length) {
       backupHTML = '<div class="backup-row"><span class="backup-label">备用画质</span>' +
         backups.map(function (b) {
-          return '<a class="btn btn-ghost btn-sm" href="' + esc(b.url) + '" target="_blank" rel="noopener">' +
+          return '<a class="btn btn-ghost btn-sm" href="' + esc(safeHref(b.url)) + '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">' +
             esc(b.label || b.quality || '备用') + (b.size_label ? ' · ' + esc(b.size_label) : '') + '</a>';
         }).join('') + '</div>';
     }
     const music = m.music && (m.music.url || m.music.play_url);
     const musicHTML = music
       ? '<div class="backup-row"><span class="backup-label">背景音乐</span>' +
-        '<a class="btn btn-ghost btn-sm" href="' + esc(m.music.url || m.music.play_url) + '" target="_blank" rel="noopener">' +
+        '<a class="btn btn-ghost btn-sm" href="' + esc(safeHref(m.music.url || m.music.play_url)) + '" target="_blank" rel="noopener">' +
         icon('audio', 13) + ' ' + esc(m.music.title || m.music.name || '下载音频') + '</a></div>'
       : '';
 
@@ -506,7 +508,7 @@
       '<td class="vt-r">' + num(st.collect_count) + '</td>' +
       '<td class="vt-r vt-act">' +
         '<a class="btn btn-ghost btn-sm" href="/cap/dytj?id=' + encodeURIComponent(v.aweme_id || '') + '">趋势</a>' +
-        (v.url ? '<a class="btn btn-ghost btn-sm" href="' + esc(v.url) + '" target="_blank" rel="noopener">原链</a>' : '') +
+        (v.url ? '<a class="btn btn-ghost btn-sm" href="' + esc(safeHref(v.url)) + '" target="_blank" rel="noopener">原链</a>' : '') +
       '</td>';
   }
 
@@ -651,6 +653,13 @@
 
     // 作者作品分析：绑定表格排序与 CSV 导出
     if (kind === 'author') bindAuthor(el, data);
+
+    // 媒体卡：视频加载失败时给出可操作的提示，而不是黑屏
+    const vid = el.querySelector('.media-video');
+    if (vid) vid.addEventListener('error', function () {
+      const tip = el.querySelector('.media-fail');
+      if (tip) tip.classList.remove('hidden');
+    });
 
     // 数据分析卡：绑定趋势图 Tab 切换与悬浮明细
     const t2 = el.querySelector('.trend2');

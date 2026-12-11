@@ -104,10 +104,11 @@
         el('btnLogin').textContent = MODE === 'reset' ? '重置密码' : MODE === 'register' ? '注册并登录' : '登录';
       }
     };
-    el('btnLogin').addEventListener('click', submit);
-    el('lgPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
-    el('lgPass2').addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
-    el('rsNewPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    // 原生表单提交：回车即提交，密码管理器可识别；不再逐个输入框监听回车，避免重复触发
+    el('loginForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!el('btnLogin').disabled) submit();
+    });
     el('toRegister').addEventListener('click', function (e) {
       e.preventDefault();
       setMode('register');

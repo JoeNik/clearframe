@@ -25,7 +25,7 @@
     <div id="loginBox" class="hidden">
       <section class="panel">
         <div class="panel-body">
-          <div style="max-width:380px;margin:0 auto;padding:16px 0">
+          <form id="loginForm" autocomplete="on" novalidate style="max-width:380px;margin:0 auto;padding:16px 0">
             <h3 id="formTitle" style="font-size:17px;margin-bottom:6px">登录</h3>
             <p id="modeHint" style="font-size:13px;color:var(--text-3);margin-bottom:20px">忘记密码？<a href="#" id="toReset" style="color:var(--accent)">找回</a> · 还没有账号？<a href="#" id="toRegister" style="color:var(--accent)">立即注册</a></p>
             <div class="field">
@@ -55,9 +55,9 @@
               <label>新密码（至少 8 位）</label>
               <input class="input" id="rsNewPass" type="password" autocomplete="new-password" placeholder="设置新密码">
             </div>
-            <button class="btn btn-primary" id="btnLogin" style="width:100%;justify-content:center">登录</button>
-            <div id="lgMsg" style="font-size:12.5px;color:var(--red);margin-top:12px;min-height:18px"></div>
-          </div>
+            <button class="btn btn-primary" id="btnLogin" type="submit" style="width:100%;justify-content:center">登录</button>
+            <div id="lgMsg" role="alert" style="font-size:12.5px;color:var(--red);margin-top:12px;min-height:18px"></div>
+          </form>
         </div>
       </section>
     </div>
@@ -162,7 +162,7 @@
           <button class="btn btn-primary btn-sm" id="btnNewKey">新建密钥</button>
         </div>
         <div class="panel-body">
-          <div id="keyList"></div>
+          <div id="keyList"><div class="skel-card" style="border:0;padding:0"><div class="skel w8"></div><div class="skel w6"></div></div></div>
         </div>
       </section>
 
@@ -190,7 +190,7 @@
           <button class="btn btn-ghost btn-sm" id="btnRefresh">刷新</button>
         </div>
         <div class="panel-body" style="padding:0">
-          <div id="usageList"></div>
+          <div id="usageList"><div class="skel-card" style="border:0"><div class="skel w8"></div><div class="skel w6"></div><div class="skel w8"></div></div></div>
         </div>
       </section>
 
