@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // FishClient FishAudio 语音客户端。
@@ -60,7 +61,7 @@ func (e *FishHTTPError) Error() string {
 	case http.StatusUnauthorized:
 		return "FishAudio 鉴权失败，请检查 API Key"
 	case http.StatusPaymentRequired:
-		return "FishAudio 账户额度不足，请充值后重试"
+		return "FishAudio 账户额度不足；自定义音色与文字设计需要付费额度，请充值或改用 MiMo"
 	case http.StatusTooManyRequests:
 		return "FishAudio 请求过于频繁，请稍后再试"
 	case http.StatusNotFound:
@@ -200,6 +201,46 @@ func (c *FishClient) doOnce(ctx context.Context, key, method, path string, raw [
 	return payload, false, nil
 }
 
+// fishTransient 判断 FishAudio 错误是否属于可重试的临时故障。
+// 官方把 500/502/503/504 归为 upstream_unavailable / upstream_timeout，
+// 建议指数退避后重试；参数与额度错误不在此列。
+func fishTransient(err error) bool {
+	var fe *FishHTTPError
+	if !errors.As(err, &fe) {
+		return false
+	}
+	switch fe.Status {
+	case http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// doWithRetry 对临时性的 5xx 做有限次退避重试。请求体已读入内存，
+// 每次重试都会重新构造 reader，避免 body 被消费后无法重发。
+func (c *FishClient) doWithRetry(ctx context.Context, method, path string, body []byte,
+	contentType string, extra map[string]string) ([]byte, error) {
+	delays := []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt <= len(delays); attempt++ {
+		payload, err := c.do(ctx, method, path, bytes.NewReader(body), contentType, extra)
+		if err == nil {
+			return payload, nil
+		}
+		lastErr = err
+		if !fishTransient(err) || attempt == len(delays) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delays[attempt]):
+		}
+	}
+	return nil, lastErr
+}
+
 // Synthesize 合成语音。refID 为空时使用 FishAudio 默认音色；model 为请求头中的模型名。
 // speed 为语速倍率（0.5–2.0，0 或 1 表示默认语速）。输出固定为 WAV。
 func (c *FishClient) Synthesize(ctx context.Context, text, refID, model string, speed float64) ([]byte, error) {
@@ -229,7 +270,7 @@ func (c *FishClient) Synthesize(ctx context.Context, text, refID, model string, 
 	if err != nil {
 		return nil, err
 	}
-	audio, err := c.do(ctx, http.MethodPost, "/v1/tts", bytes.NewReader(raw), "application/json",
+	audio, err := c.doWithRetry(ctx, http.MethodPost, "/v1/tts", raw, "application/json",
 		map[string]string{"model": model})
 	if err != nil {
 		return nil, err
@@ -288,8 +329,9 @@ func (c *FishClient) DesignVoice(ctx context.Context, in FishVoiceDesignRequest)
 		"n":           n,
 	}
 	if ref := strings.TrimSpace(in.ReferenceText); ref != "" {
-		if len([]rune(ref)) > 2000 {
-			ref = string([]rune(ref)[:2000])
+		// FishAudio 官方限制 reference_text 最多 150 字符；超出会被上游拒绝。
+		if len([]rune(ref)) > 150 {
+			ref = string([]rune(ref)[:150])
 		}
 		body["reference_text"] = ref
 	}
@@ -306,7 +348,7 @@ func (c *FishClient) DesignVoice(ctx context.Context, in FishVoiceDesignRequest)
 	if err != nil {
 		return nil, err
 	}
-	payload, err := c.do(ctx, http.MethodPost, "/v1/voice-design", bytes.NewReader(raw), "application/json",
+	payload, err := c.doWithRetry(ctx, http.MethodPost, "/v1/voice-design", raw, "application/json",
 		map[string]string{"model": "voice-design-1"})
 	if err != nil {
 		return nil, err

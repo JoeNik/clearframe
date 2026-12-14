@@ -653,15 +653,47 @@
     const status = $('#synthStatus');
     let okCount = 0, failCount = 0, cacheCount = 0, last = null;
 
+    // FishAudio 自定义音色（克隆）在免费 Key / 旧 Key 下常因额度或模型归属失败。
+    // 本地音色样本两个供应商通用，失败时自动用 MiMo 克隆兜底，结果里会标明。
+    const mimoCfg = (state.cfg && state.cfg.providers && state.cfg.providers.mimo) || {};
+    const canMimoFallback = isFish && sel.kind === 'clone' && mimoCfg.enabled && mimoCfg.hasKey;
+    let preferMimoFallback = false;
+    const postMimoFallback = function (base) {
+      return api.post('/api/tts/synthesize', Object.assign({}, base, {
+        provider: 'mimo', mode: 'clone', voiceId: sel.voiceId,
+        model: '', style: state.style || '', speed: 0, traditional: false
+      }));
+    };
+
     for (let i = 0; i < lines.length; i++) {
       const label = lines.length > 1 ? ('生成中 ' + (i + 1) + '/' + lines.length + ' · ') : '生成中…';
       status.innerHTML = '<span class="spinner"></span> ' + esc(label) +
         esc(lines[i].slice(0, 20)) + (lines[i].length > 20 ? '…' : '');
       try {
-        const res = await api.post('/api/tts/synthesize', Object.assign({}, payloadBase, { text: lines[i] }));
+        const base = Object.assign({}, payloadBase, { text: lines[i] });
+        let res, fellBack = false;
+        if (preferMimoFallback) {
+          res = await postMimoFallback(base);
+          fellBack = true;
+        } else {
+          try {
+            res = await api.post('/api/tts/synthesize', base);
+          } catch (firstErr) {
+            if (!canMimoFallback) throw firstErr;
+            try {
+              res = await postMimoFallback(base);
+              fellBack = true;
+              preferMimoFallback = true;
+              toast('FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成', 'ok');
+            } catch (secondErr) {
+              throw new Error(firstErr.message + '；改用 MiMo 也失败：' + secondErr.message);
+            }
+          }
+        }
         okCount++;
         if (res.cached) cacheCount++;
         last = res;
+        if (fellBack) last.fallbackFrom = 'fish';
       } catch (e) {
         failCount++;
         status.innerHTML = '<span style="color:var(--red)">' + esc(e.message) + '</span>';
@@ -690,7 +722,8 @@
         ? ' · <span class="tag tag-ai">AI情感标签</span>'
         : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
         (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
-        (last.cached ? ' · <span class="tag">缓存复用</span>' : '');
+        (last.cached ? ' · <span class="tag">缓存复用</span>' : '') +
+        (last.fallbackFrom === 'fish' ? ' · <span class="tag tag-off" title="FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成">已切换 MiMo</span>' : '');
       $('#synthMeta').innerHTML = '<span style="color:var(--text)">' + esc(vname) + '</span>' +
         (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
         ' · ' + dur(last.duration) + ' · ' + bytes(last.size) +
@@ -1279,7 +1312,8 @@
       if (!$('#designName').value.trim()) $('#designName').value = defaultDesignName();
       renderDesignCandidates();
       $('#designResults').classList.remove('hidden');
-      setDesignStatus('#designStatus', '已生成 ' + designCandidates.length + ' 个候选，试听后再保存');
+      const via = res.provider === 'mimo' ? '（FishAudio 暂不可用，已由 MiMo 生成）' : '';
+      setDesignStatus('#designStatus', '已生成 ' + designCandidates.length + ' 个候选' + via + '，试听后再保存');
       const modalBody = document.querySelector('#designDialog .modal-body');
       const results = $('#designResults');
       if (modalBody && results) {
@@ -1788,10 +1822,13 @@
       return;
     }
 
-    // 文字设计入口只在 FishAudio 已启用且配置了密钥时出现
+    // 文字设计入口：FishAudio 或 MiMo 任一可用即可（Fish 失败/未配置时由 MiMo 兜底）
     const fishCfg = (cfg.providers && cfg.providers.fish) || {};
+    const mimoCfg = (cfg.providers && cfg.providers.mimo) || {};
+    const fishReady = fishCfg.enabled && fishCfg.hasKey;
+    const mimoReady = mimoCfg.enabled && mimoCfg.hasKey;
     const designBtn = $('#btnOpenDesign');
-    if (designBtn) designBtn.classList.toggle('hidden', !(fishCfg.enabled && fishCfg.hasKey));
+    if (designBtn) designBtn.classList.toggle('hidden', !(fishReady || mimoReady));
 
     // 供应商：默认进入 MiMo；后台单独关闭某个供应商时自动落到仍可用的那个
     if (!cfg.providers) {

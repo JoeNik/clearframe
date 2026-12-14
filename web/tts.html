@@ -195,7 +195,7 @@
     <div class="modal-head design-head">
       <div>
         <h3 id="designTitle">用一句话，设计一个音色</h3>
-        <p class="design-sub">描述你想要的年龄、性别、音色和说话方式。FishAudio 会生成几段候选声音，试听后保存成自己的音色。</p>
+        <p class="design-sub">描述你想要的年龄、性别、音色和说话方式。会用 FishAudio 或 MiMo 生成几段候选声音，试听后保存成自己的音色。</p>
       </div>
       <span class="sp"></span>
       <button class="iconbtn" id="btnDesignClose" type="button" title="关闭">✕</button>
@@ -222,9 +222,9 @@
           <span class="design-step-no">02</span>
           <div class="design-step-body">
             <label for="designReference">试听文本 <span class="design-optional">可选</span></label>
-            <textarea class="textarea" id="designReference" rows="2"
+            <textarea class="textarea" id="designReference" rows="2" maxlength="150"
               placeholder="留空会使用默认试听文本。建议 8–12 秒的人声，更容易听出音色和语速。"></textarea>
-            <div class="field-hint">这段文字只用于生成试听样本，不会成为音色本身的固定台词。</div>
+            <div class="field-hint">最多 150 字；这段文字只用于生成试听样本，不会成为音色本身的固定台词。</div>
           </div>
         </div>
 

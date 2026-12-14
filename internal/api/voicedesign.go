@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -117,9 +118,10 @@ func (s *Server) handleVoiceDesign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.st.Settings().TTS
-	if !cfg.Fish.Enabled || strings.TrimSpace(cfg.Fish.APIKey) == "" {
+	fishUsable := cfg.Fish.Enabled && strings.TrimSpace(cfg.Fish.APIKey) != ""
+	if !fishUsable && !mimoTTSUsable(cfg) {
 		writeErr(w, http.StatusServiceUnavailable, "not_configured",
-			"尚未配置 FishAudio，无法使用文字设计音色；请前往管理端「音色工坊」开启并填写 Key")
+			"文字设计音色需要 FishAudio 或 MiMo；请前往管理端「音色工坊」启用并填写 Key")
 		return
 	}
 	var body voiceDesignReq
@@ -161,20 +163,57 @@ func (s *Server) handleVoiceDesign(w http.ResponseWriter, r *http.Request) {
 	if ref == "" {
 		ref = defaultDesignReference(lang)
 	}
-	if len([]rune(ref)) > 2000 {
-		writeErr(w, http.StatusBadRequest, "too_long", "试听文本请控制在 2000 字以内")
+	if len([]rune(ref)) > 150 {
+		writeErr(w, http.StatusBadRequest, "too_long", "试听文本最多 150 字，请缩短后重试")
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
-	cands, err := s.fishClient(cfg).DesignVoice(ctx, tts.FishVoiceDesignRequest{
-		Instruction: body.Instruction, ReferenceText: ref,
-		Language: lang, N: body.N, Speed: body.Speed, Seed: body.Seed,
-	})
-	if err != nil {
-		writeTTSUpstreamErr(w, err)
-		return
+	var cands []tts.FishVoiceDesignCandidate
+	var designErr error
+	provider := "fish"
+	warning := ""
+	if fishUsable {
+		cands, designErr = s.fishClient(cfg).DesignVoice(ctx, tts.FishVoiceDesignRequest{
+			Instruction: body.Instruction, ReferenceText: ref,
+			Language: lang, N: body.N, Speed: body.Speed, Seed: body.Seed,
+		})
+	} else {
+		// 没配 FishAudio 时不必再拿 Key 报错：MiMo 的 voicedesign 可以直接用。
+		warning = "尚未配置 FishAudio，已改用 MiMo 生成候选"
+	}
+	if designErr != nil || !fishUsable {
+		// FishAudio 的文字设计按次收费，免费额度/旧 Key 常见 402；5xx 也可能持续。
+		// MiMo 的 voicedesign 当前限时免费，作为可用性兜底，避免整个入口直接不可用。
+		if !mimoTTSUsable(cfg) {
+			if !fishUsable {
+				writeErr(w, http.StatusServiceUnavailable, "not_configured",
+					"尚未配置 FishAudio 或 MiMo，无法使用文字设计音色")
+				return
+			}
+			writeTTSUpstreamErr(w, designErr)
+			return
+		}
+		// Fish 可能已经耗尽了 180 秒超时；兜底单独计时，不继承已取消的 deadline。
+		fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
+		audio, fallbackErr := s.synthesizeMimoDesign(fctx, cfg, body.Instruction, ref)
+		fcancel()
+		if fallbackErr != nil {
+			if designErr != nil {
+				writeTTSUpstreamErr(w, fmt.Errorf("%v；MiMo 备用生成也失败：%w", designErr, fallbackErr))
+			} else {
+				writeTTSUpstreamErr(w, fallbackErr)
+			}
+			return
+		}
+		cands = []tts.FishVoiceDesignCandidate{{
+			Audio: audio, DurationMs: tts.WAVDurationMs(audio), Text: ref, Language: lang,
+		}}
+		provider = "mimo"
+		if designErr != nil {
+			warning = "FishAudio 文字设计暂时不可用，已改用 MiMo 生成候选：" + designErr.Error()
+		}
 	}
 	out := make([]designCandidate, 0, len(cands))
 	for _, c := range cands {
@@ -197,13 +236,30 @@ func (s *Server) handleVoiceDesign(w http.ResponseWriter, r *http.Request) {
 		"session":    token,
 		"expiresIn":  int(designSessionTTL.Seconds()),
 		"candidates": items,
+		"provider":   provider,
+		"fallback":   provider != "fish",
+		"warning":    warning,
 	})
+}
+
+// synthesizeMimoDesign 用 MiMo voicedesign 生成一段试听音频，作为 FishAudio
+// 文字设计不可用时的兜底。返回标准 WAV。
+func (s *Server) synthesizeMimoDesign(ctx context.Context, cfg store.TTSConfig, instruction, text string) ([]byte, error) {
+	client, _ := s.ttsClient()
+	return client.Synthesize(ctx, tts.SynthRequest{
+		Mode: tts.ModeDesign, DesignHint: instruction, Text: text,
+		Format: "wav", MaxChars: 300,
+	})
+}
+
+func mimoTTSUsable(cfg store.TTSConfig) bool {
+	return cfg.MimoEnabled && strings.TrimSpace(cfg.APIKey) != ""
 }
 
 func defaultDesignReference(lang string) string {
 	switch lang {
 	case "en":
-		return "Hello, this is a voice designed in ClearFrame. Read this short passage in a natural, clear voice so we can hear the texture, pace and emotion of the voice."
+		return "Hello, this is a ClearFrame voice preview. Read this short passage naturally so we can hear the texture and pace."
 	case "ja":
 		return "こんにちは。こちらは ClearFrame の音色工房です。この短い文章を自然な声で読んで、声の質感や話す速さを確かめます。"
 	default:

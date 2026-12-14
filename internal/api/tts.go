@@ -1078,6 +1078,18 @@ func writeTTSUpstreamErr(w http.ResponseWriter, err error) {
 	if strings.Contains(msg, "尚未配置") {
 		code, kind = http.StatusServiceUnavailable, "not_configured"
 	}
+	// 额度/参数问题不是网关故障，保留上游语义，避免用户只看到笼统的 502。
+	var fe *tts.FishHTTPError
+	if errors.As(err, &fe) {
+		switch fe.Status {
+		case http.StatusPaymentRequired:
+			code, kind = http.StatusPaymentRequired, "quota"
+		case http.StatusTooManyRequests:
+			code, kind = http.StatusTooManyRequests, "rate_limited"
+		case http.StatusUnprocessableEntity, http.StatusBadRequest:
+			code, kind = fe.Status, "upstream_bad_request"
+		}
+	}
 	// 上游失败此前只回给前端，日志里只有一行 502 状态码，线上无从排查。
 	// 错误文本里不含密钥（FishHTTPError 只保留状态码与上游 message），可以原样落日志。
 	log.Printf("[tts] 上游失败 %d %s: %v", code, kind, err)
