@@ -133,6 +133,11 @@ type Render struct {
 	Size       int64     `json:"size"`
 	DurationMs int       `json:"durationMs"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// CacheKey 是本次合成的条件指纹，只在服务端用于复用，不返回前台。
+	CacheKey string `json:"-"`
+	// Enhance / Traditional 记录这条音频实际是否使用了 AI 情感标签、台语化朗读。
+	Enhance     bool `json:"enhance"`
+	Traditional bool `json:"traditional"`
 }
 
 // AdSlot 广告位

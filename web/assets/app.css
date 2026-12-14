@@ -2066,8 +2066,17 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
   flex: none;
 }
 .rail-line { display: flex; align-items: center; gap: 8px; }
-.rail-line .tabs { flex: 1; min-width: 0; }
-.rail-line .sp { flex: 1; }
+.rail-line .tabs { flex: 1 1 auto; min-width: 0; }
+.rail-line .sp { flex: 0 0 auto; margin-left: auto; }
+/* 供应商切换：给按钮留足文字宽度与点击高度，窄侧栏下不挤成缩写 */
+#providerTabs button {
+  flex: 1 1 0;
+  min-width: 72px;
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
 .rail-refresh { width: 26px; height: 26px; flex: none; }
 .provider-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .rail-count { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
@@ -4736,3 +4745,11 @@ details.cap-side:not([open]) .cap-side-toggle { transform: rotate(-45deg); }
   font-size: 11.5px; line-height: 18px; transition: color .15s, border-color .15s;
 }
 .ist-refresh:hover { color: var(--ist, #7c5cff); border-color: var(--ist, #7c5cff); }
+
+/* 在线模型与价格 */
+.tts-model-sync { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 0 10px; }
+.tts-model-catalog { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.tts-model-catalog .tbl { border: 0; }
+.tts-model-catalog .tbl th { background: var(--bg-3); }
+.tts-model-catalog a { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
+.tts-model-catalog a:hover { text-decoration: underline; }

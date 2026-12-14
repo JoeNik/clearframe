@@ -1357,7 +1357,11 @@
       '<div class="full">' + field('音色设计模型', input('designModel', t.designModel)) + '</div>' +
       field('默认预置音色', input('defaultVoice', t.defaultVoice)) +
       field('请求超时 (秒)', num('timeoutSec', t.timeoutSec)) +
-      '</div></div></div>' +
+      '</div>' +
+      '<div class="tts-model-sync"><button class="btn btn-ghost btn-sm" id="btnMimoModelSync" type="button">同步在线模型与价格</button>' +
+      '<span class="field-hint" id="mimoModelSyncStatus"></span></div>' +
+      '<div class="tts-model-catalog hidden" id="mimoModelCatalog"></div>' +
+      '</div></div>' +
 
       // FishAudio：整行展示，左配置右预置，避免列表被挤在窄栏里
       '<div class="panel" style="grid-column:1/-1"><div class="panel-head"><h3>FishAudio</h3><span class="sp"></span>' +
@@ -1373,6 +1377,9 @@
         '前台下拉框展示的模型；只有列表内的值会被接受') +
       field('默认模型', input('fish.defaultModel', f.defaultModel),
         '预置音色试听与前台合成都默认使用这个模型') +
+      '<div class="tts-model-sync"><button class="btn btn-ghost btn-sm" id="btnFishModelSync" type="button">同步官网模型与价格</button>' +
+      '<span class="field-hint" id="fishModelSyncStatus"></span></div>' +
+      '<div class="tts-model-catalog hidden" id="fishModelCatalog"></div>' +
       sw('fish.taiwaneseLLM', !!f.taiwaneseLLM, '台语朗读时启用 AI 台语改写') +
       '<div class="field-hint" style="margin:-8px 0 14px">开启后，「台语化朗读」在内置台语词典之上，再调用下方「AI 情感标签」里配置的供应商改写一遍；AI 失败时自动回落到词典结果。</div>' +
       '</div>' +
@@ -1966,6 +1973,97 @@
         enhTestBtn.textContent = '测试标签增强';
       });
     }
+    // 在线同步供应商模型与价格：MiMo 走 /models，FishAudio 解析官方价格文档
+    function renderTtsCatalog(box, data, provider) {
+      const models = data.models || [];
+      const rows = models.map(function (m) {
+        let actions = '';
+        if (provider === 'mimo') {
+          const l = String(m.id || '').toLowerCase();
+          const roles = [];
+          if (l.indexOf('voiceclone') >= 0) roles.push(['model', '克隆']);
+          if (l.indexOf('voicedesign') >= 0) roles.push(['designModel', '设计']);
+          if (l.slice(-4) === '-tts' || (l.indexOf('tts') >= 0 && l.indexOf('voice') < 0)) roles.push(['presetModel', '预置']);
+          actions = roles.map(function (r) {
+            return '<button class="btn btn-quiet btn-xs" type="button" data-model-field="' + r[0] +
+              '" data-model-id="' + esc(m.id) + '">' + r[1] + '</button>';
+          }).join(' ');
+        } else if (!m.deprecated) {
+          actions = '<button class="btn btn-quiet btn-xs" type="button" data-fish-default="' +
+            esc(m.id) + '">设为默认</button>';
+        }
+        return '<tr><td class="mono" style="font-size:11.5px">' + esc(m.id) +
+          (m.deprecated ? ' <span class="tag tag-off" style="height:17px;font-size:10px">已弃用</span>' : '') +
+          '</td><td style="font-size:11.5px">' + esc(m.price || '以官网公告为准') + '</td>' +
+          '<td style="font-size:11px;color:var(--text-3)">' + esc(m.note || '—') + '</td>' +
+          '<td style="text-align:right">' + actions + '</td></tr>';
+      }).join('');
+      box.innerHTML = '<table class="tbl"><thead><tr><th>模型</th><th>价格</th><th>说明</th><th></th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="4" style="color:var(--text-3)">没有返回可用的语音模型</td></tr>') + '</tbody></table>' +
+        (data.warning ? '<div class="field-hint" style="padding:8px 10px 0">' + esc(data.warning) + '</div>' : '') +
+        '<div class="field-hint" style="padding:4px 10px 10px">来源：<a href="' + esc(data.source || '#') +
+        '" target="_blank" rel="noopener">' + esc(data.source || '') + '</a></div>';
+      box.classList.remove('hidden');
+      box.onclick = function (e) {
+        const field = e.target.closest('[data-model-field]');
+        if (field) {
+          const el = $('#adminContent').querySelector('[data-k="' + field.getAttribute('data-model-field') + '"]');
+          if (el) {
+            el.value = field.getAttribute('data-model-id');
+            toast('已填入模型字段，记得保存配置', 'ok');
+          }
+          return;
+        }
+        const def = e.target.closest('[data-fish-default]');
+        if (def) {
+          const el = $('#adminContent').querySelector('[data-k="fish.defaultModel"]');
+          if (el) {
+            el.value = def.getAttribute('data-fish-default');
+            toast('已设为默认模型，记得保存配置', 'ok');
+          }
+        }
+      };
+    }
+
+    function mergeFishModelList(models) {
+      const ta = $('#adminContent').querySelector('[data-k="fish.modelsRaw"]');
+      if (!ta) return;
+      const current = String(ta.value || '').split(/\n+/).map(function (s) { return s.trim(); }).filter(Boolean);
+      const merged = [];
+      current.concat(models.filter(function (m) { return !m.deprecated; }).map(function (m) { return m.id; }))
+        .forEach(function (id) { if (id && merged.indexOf(id) < 0) merged.push(id); });
+      ta.value = merged.join('\n');
+    }
+
+    async function syncTtsModels(provider) {
+      const fish = provider === 'fish';
+      const btn = $(fish ? '#btnFishModelSync' : '#btnMimoModelSync');
+      const status = $(fish ? '#fishModelSyncStatus' : '#mimoModelSyncStatus');
+      const box = $(fish ? '#fishModelCatalog' : '#mimoModelCatalog');
+      if (!btn || !status || !box) return;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> 同步中';
+      status.textContent = '';
+      try {
+        const data = await api.get('/api/admin/tts/models?provider=' + provider);
+        if (fish) mergeFishModelList(data.models || []);
+        renderTtsCatalog(box, data, provider);
+        status.innerHTML = '<span class="tag tag-free">已同步 ' + (data.models || []).length + ' 个模型' +
+          (fish ? '，已合并到模型列表' : '') + '</span>' +
+          (fish ? ' <span class="field-hint">保存配置后生效</span>' : '') +
+          (data.warning ? ' <span class="field-hint">' + esc(data.warning) + '</span>' : '');
+      } catch (e) {
+        status.innerHTML = '<span class="tag tag-off">' + esc(e.message) + '</span>';
+      }
+      btn.disabled = false;
+      btn.textContent = fish ? '同步官网模型与价格' : '同步在线模型与价格';
+    }
+
+    const mimoSyncBtn = $('#btnMimoModelSync');
+    if (mimoSyncBtn) mimoSyncBtn.addEventListener('click', function () { syncTtsModels('mimo'); });
+    const fishSyncBtn = $('#btnFishModelSync');
+    if (fishSyncBtn) fishSyncBtn.addEventListener('click', function () { syncTtsModels('fish'); });
+
     setEnhanceTab('fish');
 
     // 预置列表：试听、语言、排序、重命名、隐藏、移除

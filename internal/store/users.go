@@ -464,9 +464,10 @@ func (s *Store) DeleteVoices(ids []int64, owner string) (int64, error) {
 // CreateRender 保存合成结果
 func (s *Store) CreateRender(r Render, audio []byte) (Render, error) {
 	now := time.Now()
-	res, err := s.db.Exec(`INSERT INTO renders(owner, voice_id, voice_name, model, text, style, format, size, duration_ms, audio, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.Owner, r.VoiceID, r.VoiceName, r.Model, r.Text, r.Style,
-		r.Format, len(audio), r.DurationMs, audio, now.Unix())
+	res, err := s.db.Exec(`INSERT INTO renders(owner, voice_id, voice_name, model, text, style,
+		format, size, duration_ms, audio, created_at, cache_key, enhance, traditional)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.Owner, r.VoiceID, r.VoiceName, r.Model, r.Text, r.Style,
+		r.Format, len(audio), r.DurationMs, audio, now.Unix(), r.CacheKey, r.Enhance, r.Traditional)
 	if err != nil {
 		return r, err
 	}
@@ -476,10 +477,37 @@ func (s *Store) CreateRender(r Render, audio []byte) (Render, error) {
 	return r, nil
 }
 
+const renderCols = `id, owner, voice_id, voice_name, model, text, style, format,
+	size, duration_ms, created_at, cache_key, enhance, traditional`
+
+// FindCachedRender 查找同一用户、同一生成条件且仍在保留期内的合成记录。
+// notBefore 为 0 表示不按时间过滤；记录被删除或被保留策略清理后自然查不到。
+func (s *Store) FindCachedRender(owner, cacheKey string, notBefore int64) (Render, bool) {
+	if owner == "" || cacheKey == "" {
+		return Render{}, false
+	}
+	q := `SELECT ` + renderCols + ` FROM renders WHERE owner = ? AND cache_key = ?`
+	args := []any{owner, cacheKey}
+	if notBefore > 0 {
+		q += ` AND created_at >= ?`
+		args = append(args, notBefore)
+	}
+	q += ` ORDER BY id DESC LIMIT 1`
+	var r Render
+	var created int64
+	err := s.db.QueryRow(q, args...).Scan(&r.ID, &r.Owner, &r.VoiceID, &r.VoiceName, &r.Model,
+		&r.Text, &r.Style, &r.Format, &r.Size, &r.DurationMs, &created, &r.CacheKey,
+		&r.Enhance, &r.Traditional)
+	if err != nil {
+		return Render{}, false
+	}
+	r.CreatedAt = time.Unix(created, 0)
+	return r, true
+}
+
 // ListRenders 列出合成记录
 func (s *Store) ListRenders(owner string, limit int) ([]Render, error) {
-	q := `SELECT id, owner, voice_id, voice_name, model, text, style, format, size, duration_ms, created_at
-		FROM renders`
+	q := `SELECT ` + renderCols + ` FROM renders`
 	args := []any{}
 	if owner != "" {
 		q += ` WHERE owner = ?`
@@ -500,7 +528,7 @@ func (s *Store) ListRenders(owner string, limit int) ([]Render, error) {
 		var r Render
 		var created int64
 		if err := rows.Scan(&r.ID, &r.Owner, &r.VoiceID, &r.VoiceName, &r.Model, &r.Text, &r.Style,
-			&r.Format, &r.Size, &r.DurationMs, &created); err != nil {
+			&r.Format, &r.Size, &r.DurationMs, &created, &r.CacheKey, &r.Enhance, &r.Traditional); err != nil {
 			return nil, err
 		}
 		r.CreatedAt = time.Unix(created, 0)
@@ -515,9 +543,10 @@ func (s *Store) RenderByID(id int64) (Render, []byte, error) {
 	var data []byte
 	var created int64
 	err := s.db.QueryRow(`SELECT id, owner, voice_id, voice_name, model, text, style, format,
-		size, duration_ms, audio, created_at FROM renders WHERE id = ?`, id).Scan(
+		size, duration_ms, audio, created_at, cache_key, enhance, traditional
+		FROM renders WHERE id = ?`, id).Scan(
 		&r.ID, &r.Owner, &r.VoiceID, &r.VoiceName, &r.Model, &r.Text, &r.Style, &r.Format,
-		&r.Size, &r.DurationMs, &data, &created)
+		&r.Size, &r.DurationMs, &data, &created, &r.CacheKey, &r.Enhance, &r.Traditional)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Render{}, nil, ErrNotFound
 	}

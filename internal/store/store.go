@@ -180,7 +180,10 @@ CREATE TABLE IF NOT EXISTS renders (
   size INTEGER NOT NULL DEFAULT 0,
   duration_ms INTEGER NOT NULL DEFAULT 0,
   audio BLOB,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  cache_key TEXT NOT NULL DEFAULT '',
+  enhance INTEGER NOT NULL DEFAULT 0,
+  traditional INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_renders_owner ON renders(owner);
 
@@ -335,6 +338,11 @@ func (s *Store) migrate() error {
 		{"voices", "langs", "TEXT NOT NULL DEFAULT ''"},
 		// 合成记录使用的模型：文件名与记录标题按「音色 + 模型」展示
 		{"renders", "model", "TEXT NOT NULL DEFAULT ''"},
+		// 合成条件指纹：相同用户、相同文本/音色/模型/增强选项时直接复用音频
+		{"renders", "cache_key", "TEXT NOT NULL DEFAULT ''"},
+		// 该条音频实际使用的 AI 情感标签与台语化朗读，前台记录列表据此打标
+		{"renders", "enhance", "INTEGER NOT NULL DEFAULT 0"},
+		{"renders", "traditional", "INTEGER NOT NULL DEFAULT 0"},
 		// 上游同步发现的新接口：首次发现时间与管理员适配状态
 		{"interfaces", "first_seen_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"interfaces", "adapted", "INTEGER NOT NULL DEFAULT 1"},
@@ -364,6 +372,7 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_ip ON logs(ip)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_slug ON logs(slug)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_renders_cache ON renders(owner, cache_key)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_blocklist_kind ON blocklist(kind)`)
 	return nil
 }

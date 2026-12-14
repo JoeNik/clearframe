@@ -651,7 +651,7 @@
     const btn = $('#btnSynth');
     btn.disabled = true;
     const status = $('#synthStatus');
-    let okCount = 0, failCount = 0, last = null;
+    let okCount = 0, failCount = 0, cacheCount = 0, last = null;
 
     for (let i = 0; i < lines.length; i++) {
       const label = lines.length > 1 ? ('生成中 ' + (i + 1) + '/' + lines.length + ' · ') : '生成中…';
@@ -660,6 +660,7 @@
       try {
         const res = await api.post('/api/tts/synthesize', Object.assign({}, payloadBase, { text: lines[i] }));
         okCount++;
+        if (res.cached) cacheCount++;
         last = res;
       } catch (e) {
         failCount++;
@@ -686,9 +687,10 @@
         }
       }
       const enhTag = (enh.applied
-        ? ' · <span class="tag tag-ai">AI 标签</span>'
+        ? ' · <span class="tag tag-ai">AI情感标签</span>'
         : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
-        (tradOn ? ' · <span class="tag tag-lang-nan">已转繁体</span>' : '');
+        (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
+        (last.cached ? ' · <span class="tag">缓存复用</span>' : '');
       $('#synthMeta').innerHTML = '<span style="color:var(--text)">' + esc(vname) + '</span>' +
         (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
         ' · ' + dur(last.duration) + ' · ' + bytes(last.size) +
@@ -699,10 +701,11 @@
 
     if (lines.length > 1) {
       status.innerHTML = '批量完成：成功 ' + okCount + ' 句' +
+        (cacheCount ? '（复用缓存 ' + cacheCount + ' 条）' : '') +
         (failCount ? '，<span style="color:var(--red)">失败 ' + failCount + ' 句</span>' : '');
       toast('已生成 ' + okCount + ' 条音频', okCount ? 'ok' : 'err');
     } else if (okCount) {
-      status.textContent = '生成完成';
+      status.textContent = last && last.cached ? '已复用缓存' : '生成完成';
     }
 
     btn.disabled = false;
@@ -969,7 +972,9 @@
           '<div class="render-main">' +
           '<div class="render-title" title="' + esc(title + (r.model ? ' · ' + r.model : '')) + '">' +
           '<span class="txt-nowrap">' + esc(title) + '</span>' +
-          (r.model ? '<span class="tag">' + esc(r.model) + '</span>' : '') + '</div>' +
+          (r.model ? '<span class="tag">' + esc(r.model) + '</span>' : '') +
+          (r.enhance ? '<span class="tag tag-ai">AI情感标签</span>' : '') +
+          (r.traditional ? '<span class="tag tag-lang-nan">台语化朗读</span>' : '') + '</div>' +
           '<div class="render-text" title="' + esc(r.text || '') + '">' + esc(r.text || '') + '</div>' +
           '</div>' +
           '<audio preload="none" controls src="/api/tts/renders/' + r.id + '/audio"></audio>' +

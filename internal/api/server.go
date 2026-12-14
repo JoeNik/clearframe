@@ -191,6 +191,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/admin/import", adm(s.handleAdminImport))
 	m.HandleFunc("GET /api/admin/voices", adm(s.handleAdminVoices))
 	m.HandleFunc("PATCH /api/admin/voices/{id}", adm(s.handleAdminUpdateVoice))
+	m.HandleFunc("GET /api/admin/tts/models", adm(s.handleAdminTTSModels))
 	m.HandleFunc("GET /api/admin/tts/fish-voices", adm(s.handleAdminFishVoices))
 	m.HandleFunc("GET /api/admin/tts/fish-model", adm(s.handleAdminFishModel))
 	m.HandleFunc("POST /api/admin/tts/fish-sync-langs", adm(s.handleAdminFishSyncLangs))

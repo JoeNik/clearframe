@@ -769,10 +769,26 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	start := time.Now()
 	wantEnhance := body.Enhance == nil || *body.Enhance
+	enhanceActive, enhanceFP := s.enhanceCacheState(r, cfg, provider,
+		synthEnhanceMode(provider, body), wantEnhance)
+	traditionalFP := ""
+	if body.Traditional && provider == "fish" {
+		traditionalFP = taiwaneseCacheFP(cfg)
+	}
+	cacheKey := synthCacheKey(cfg, provider, body, enhanceActive, enhanceFP, traditionalFP)
+	start := time.Now()
+	if cached, ok := s.st.FindCachedRender(owner, cacheKey, renderCacheCutoff(cfg.KeepRenderDay)); ok {
+		writeCachedSynthesis(w, cached, start)
+		return
+	}
 	enhancedText, enhanceMeta := s.applyTTSEnhance(r, cfg, provider, synthEnhanceMode(provider, body), body.Text, wantEnhance)
 	body.Text = enhancedText
+	if enhanceActive && !enhanceMeta.Applied {
+		// AI 标签请求失败时，落库音频其实没有标签。不能把它挂在「已增强」的
+		// 缓存键下，否则后续相同请求会一直复用无标签结果、不再重试 AI。
+		cacheKey = synthCacheKey(cfg, provider, body, false, "", traditionalFP)
+	}
 	if provider == "fish" {
 		// 台语化只对 FishAudio 有意义：先 OpenCC 字形转台湾繁体，再用台语词典
 		// 把普通话书面词换掉；后台开启 AI 台语改写时再让模型润色一遍。
@@ -789,10 +805,10 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 				enhanceMeta.Notes = "traditional"
 			}
 		}
-		s.synthesizeFish(w, r, owner, cfg, body, start, enhanceMeta)
+		s.synthesizeFish(w, r, owner, cfg, body, start, enhanceMeta, cacheKey)
 		return
 	}
-	s.synthesizeMimo(w, r, owner, cfg, body, start, enhanceMeta)
+	s.synthesizeMimo(w, r, owner, cfg, body, start, enhanceMeta, cacheKey)
 }
 
 // synthEnhanceMode 在进入供应商实现前解析实际合成模式。
@@ -819,7 +835,7 @@ func synthEnhanceMode(provider string, body synthBody) string {
 
 // synthesizeMimo MiMo 声音合成（预置 / 原创设计 / 克隆）
 func (s *Server) synthesizeMimo(w http.ResponseWriter, r *http.Request, owner string,
-	cfg store.TTSConfig, body synthBody, start time.Time, enhanceMeta ttsEnhanceMeta) {
+	cfg store.TTSConfig, body synthBody, start time.Time, enhanceMeta ttsEnhanceMeta, cacheKey string) {
 	client, _ := s.ttsClient()
 	req := tts.SynthRequest{
 		Mode:     body.Mode,
@@ -898,12 +914,12 @@ func (s *Server) synthesizeMimo(w http.ResponseWriter, r *http.Request, owner st
 		return
 	}
 	s.finishSynthesis(w, owner, req.VoiceID, voiceName, mimoModelFor(cfg, req.Mode),
-		body.Text, req.Style, audio, start, enhanceMeta)
+		body.Text, req.Style, audio, start, enhanceMeta, cacheKey)
 }
 
 // synthesizeFish FishAudio 声音合成（预置音色 / 克隆音色）
 func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner string,
-	cfg store.TTSConfig, body synthBody, start time.Time, enhanceMeta ttsEnhanceMeta) {
+	cfg store.TTSConfig, body synthBody, start time.Time, enhanceMeta ttsEnhanceMeta, cacheKey string) {
 	if strings.TrimSpace(cfg.Fish.APIKey) == "" {
 		writeErr(w, http.StatusServiceUnavailable, "not_configured",
 			"尚未配置 FishAudio API Key，请前往管理端「音色工坊」设置")
@@ -992,7 +1008,7 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 		writeTTSUpstreamErr(w, err)
 		return
 	}
-	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start, enhanceMeta)
+	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start, enhanceMeta, cacheKey)
 }
 
 // mimoModelFor 返回本次 MiMo 合成实际使用的模型（与 tts.Client 的兜底保持一致）。
@@ -1023,12 +1039,16 @@ func (s *Server) createFishVoice(fc *tts.FishClient, name string, sample []byte)
 }
 
 func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID int64,
-	voiceName, model, text, style string, audio []byte, start time.Time, enhanceMeta ttsEnhanceMeta) {
+	voiceName, model, text, style string, audio []byte, start time.Time,
+	enhanceMeta ttsEnhanceMeta, cacheKey string) {
 	elapsed := time.Since(start).Milliseconds()
 	render, err := s.st.CreateRender(store.Render{
 		Owner: owner, VoiceID: voiceID, VoiceName: voiceName, Model: model,
 		Text: text, Style: style, Format: "wav",
-		DurationMs: tts.WAVDurationMs(audio),
+		DurationMs:  tts.WAVDurationMs(audio),
+		CacheKey:    cacheKey,
+		Enhance:     enhanceMeta.Applied,
+		Traditional: enhanceMeta.Notes == "traditional",
 	}, audio)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db", "保存合成结果失败")
@@ -1042,6 +1062,7 @@ func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID in
 		"size":     len(audio),
 		"duration": render.DurationMs,
 		"enhance":  enhanceMeta,
+		"cached":   false,
 	}
 	// 转繁体合成时回传最终文本，前台展示供核对
 	if enhanceMeta.Notes == "traditional" {
