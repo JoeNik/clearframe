@@ -183,6 +183,7 @@ func maskedSettings(c store.Settings) store.Settings {
 	c.DouyinSidecarKey = maskSecret(c.DouyinSidecarKey)
 	c.SMTPPass = maskSecret(c.SMTPPass)
 	c.TTS.APIKey = maskSecret(c.TTS.APIKey)
+	c.TTS.Fish.APIKey = maskSecret(c.TTS.Fish.APIKey)
 	// Providers 是切片：值拷贝只复制了 header，直接改元素会污染 Store 内存里的真实
 	// 密钥，之后任何一次保存都会把掩码写进数据库。这里先复制一份再脱敏。
 	if len(c.TTS.Enhance.Providers) > 0 {
@@ -249,8 +250,11 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request) {
 	// 以当前配置为底再覆盖表单字段：后台页面只提交自己展示的字段，
 	// 若不合并会把定时同步状态、每日额度等未展示配置清空。
-	cfg := s.st.Settings()
-	old := cfg
+	// 先深拷贝：readJSON 解码时会复用切片的底层数组，直接解码到 Settings()
+	// 的返回值会改写 Store 内存里的供应商 Key；old 也会跟着被覆盖，导致
+	// preserveSecrets 把表单里的脱敏值当成旧值写进数据库。
+	cfg := s.st.Settings().Clone()
+	old := cfg.Clone()
 	if err := readJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "请求格式有误: "+err.Error())
 		return

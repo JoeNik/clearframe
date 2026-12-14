@@ -315,6 +315,33 @@ type Settings struct {
 	TTS                     TTSConfig `json:"tts"`
 }
 
+// Clone 深拷贝配置里的切片，返回与 Store 内部状态互不共享的副本。
+// Settings() 只是值拷贝，切片仍与内存里的配置共享底层数组；encoding/json
+// 解码到已有切片时会复用这块数组，可能连带改写旧值（例如保存时提交的脱敏
+// Key 覆盖掉 old 里的真实 Key，preserveSecrets 就保留不了原值）。
+func (s Settings) Clone() Settings {
+	c := s
+	if s.AdminIPAllow != nil {
+		c.AdminIPAllow = append([]string(nil), s.AdminIPAllow...)
+	}
+	if s.TTS.Fish.Models != nil {
+		c.TTS.Fish.Models = append([]string(nil), s.TTS.Fish.Models...)
+	}
+	if s.TTS.Fish.Presets != nil {
+		c.TTS.Fish.Presets = make([]FishVoicePreset, len(s.TTS.Fish.Presets))
+		for i, p := range s.TTS.Fish.Presets {
+			if p.Langs != nil {
+				p.Langs = append([]string(nil), p.Langs...)
+			}
+			c.TTS.Fish.Presets[i] = p
+		}
+	}
+	if s.TTS.Enhance.Providers != nil {
+		c.TTS.Enhance.Providers = append([]TTSAIProvider(nil), s.TTS.Enhance.Providers...)
+	}
+	return c
+}
+
 // DefaultSettings 返回出厂配置
 func DefaultSettings() Settings {
 	return Settings{

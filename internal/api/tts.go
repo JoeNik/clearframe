@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -1052,6 +1053,9 @@ func writeTTSUpstreamErr(w http.ResponseWriter, err error) {
 	if strings.Contains(msg, "尚未配置") {
 		code, kind = http.StatusServiceUnavailable, "not_configured"
 	}
+	// 上游失败此前只回给前端，日志里只有一行 502 状态码，线上无从排查。
+	// 错误文本里不含密钥（FishHTTPError 只保留状态码与上游 message），可以原样落日志。
+	log.Printf("[tts] 上游失败 %d %s: %v", code, kind, err)
 	writeErr(w, code, kind, msg)
 }
 
