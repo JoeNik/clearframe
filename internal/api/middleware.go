@@ -270,6 +270,9 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	n      int64
+	// buf 保留响应前 4KB，用于写日志与行为监控摘要；音频等二进制响应
+	// 会按 Content-Type 丢弃，不会落到日志里。
+	buf []byte
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -285,6 +288,15 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(b)
 	w.n += int64(n)
+	if n > 0 {
+		room := logRespLimit - len(w.buf)
+		if room > 0 {
+			if n < room {
+				room = n
+			}
+			w.buf = append(w.buf, b[:room]...)
+		}
+	}
 	return n, err
 }
 
@@ -296,15 +308,33 @@ func (w *statusWriter) Flush() {
 
 func (s *Server) accessLogMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 健康检查每 30 秒一次、静态资源每次刷新一批：不采集、不写库、不打日志。
+		// 服务状态在行为监控页单独显示，避免心跳把真实请求淹没。
+		if skipAccessLog(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		start := time.Now()
 		meta := &requestMeta{}
 		r = r.WithContext(context.WithValue(r.Context(), ctxMeta, meta))
+		reqSummary := captureRequestBody(r)
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
 		ms := time.Since(start).Milliseconds()
+		respSummary := summarizeResponse(sw.Header().Get("Content-Type"), sw.buf)
 
-		// 每请求一行进 stdout/文件（SQLite 里另存 /v1 与 /api 的明细供后台查询）
-		log.Printf("%s %s %d %dms ip=%s", r.Method, r.URL.Path, sw.status, ms, s.clientIP(r))
+		user := ""
+		if meta.Username != "" {
+			user = " user=" + meta.Username
+		}
+		// 每请求一行进 stdout/文件；请求和响应摘要各占一行，均已脱敏、截断。
+		log.Printf("%s %s %d %dms ip=%s%s", r.Method, r.URL.Path, sw.status, ms, s.clientIP(r), user)
+		if reqSummary != "" {
+			log.Printf("    req: %s", reqSummary)
+		}
+		if respSummary != "" {
+			log.Printf("    resp: %s", respSummary)
+		}
 
 		act := activityAction(r, meta)
 		// 监控页只有超管能打开，查看动作本身没有追溯价值，不写进行为台账。
@@ -312,31 +342,29 @@ func (s *Server) accessLogMW(next http.Handler) http.Handler {
 			return
 		}
 
+		entry := store.LogEntry{
+			IP: s.clientIP(r), Method: r.Method, Path: r.URL.Path,
+			Status: sw.status, Ms: ms, UA: r.UserAgent(),
+			UserID: meta.UserID, Username: meta.Username,
+			Action: act, Slug: meta.Slug, Target: meta.Target,
+			Req: reqSummary, Resp: respSummary,
+		}
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
-			s.st.AddLog(store.LogEntry{
-				IP: s.clientIP(r), Method: r.Method, Path: r.URL.Path,
-				Status: sw.status, Ms: ms, Kind: "gw", UA: r.UserAgent(),
-				UserID: meta.UserID, Username: meta.Username,
-				Action: act, Slug: meta.Slug, Target: meta.Target,
-			})
+			entry.Kind = "gw"
+			s.st.AddLog(entry)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			kind := "api"
+			entry.Kind = "api"
 			if strings.HasPrefix(r.URL.Path, "/api/admin") {
-				kind = "admin"
+				entry.Kind = "admin"
 			} else if strings.HasPrefix(r.URL.Path, "/api/tts") {
-				kind = "tts"
+				entry.Kind = "tts"
 			} else if r.URL.Path == "/api/public/playground" {
-				kind = "playground"
+				entry.Kind = "playground"
 			}
-			s.st.AddLog(store.LogEntry{
-				IP: s.clientIP(r), Method: r.Method, Path: r.URL.Path,
-				Status: sw.status, Ms: ms, Kind: kind, UA: r.UserAgent(),
-				UserID: meta.UserID, Username: meta.Username,
-				Action: act, Slug: meta.Slug, Target: meta.Target,
-			})
-			if kind == "playground" && sw.status < 400 {
+			s.st.AddLog(entry)
+			if entry.Kind == "playground" && sw.status < 400 {
 				s.st.IncrCounter("calls_total", 1)
 				s.st.IncrCounter("calls:"+time.Now().Format("2006-01-02"), 1)
 			}
@@ -602,6 +630,9 @@ func (s *Server) housekeeping() {
 		designCacheGC()
 		cfg := s.st.Settings()
 		s.st.PurgeOldRenders(cfg.TTS.KeepRenderDay)
+		s.st.PurgeOldVoices(cfg.TTS.VoiceKeepDay)
+		s.st.PurgeOldVoiceDemos(30)
+		s.st.PurgeOldLogs(cfg.LogKeepDay)
 		s.st.TrimLogs(50000)
 	}
 }

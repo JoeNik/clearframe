@@ -600,10 +600,11 @@ func (s *Store) PublicAds() map[string]string {
 // AddLog 写入访问日志
 func (s *Store) AddLog(e LogEntry) {
 	_, _ = s.db.Exec(`INSERT INTO logs(ts, ip, method, path, status, ms, kind, ua,
-		user_id, username, action, slug, target)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, time.Now().Unix(), e.IP, e.Method, truncate(e.Path, 300),
+		user_id, username, action, slug, target, req, resp)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, time.Now().Unix(), e.IP, e.Method, truncate(e.Path, 300),
 		e.Status, e.Ms, e.Kind, truncate(e.UA, 200), e.UserID, truncate(e.Username, 80),
-		truncate(e.Action, 40), truncate(e.Slug, 120), truncateRunes(e.Target, 1200))
+		truncate(e.Action, 40), truncate(e.Slug, 120), truncateRunes(e.Target, 1200),
+		truncateRunes(e.Req, 2000), truncateRunes(e.Resp, 2000))
 }
 
 // ListLogs 分页读取日志
@@ -614,7 +615,7 @@ func (s *Store) ListLogs(limit, offset int) ([]LogEntry, int, error) {
 		limit = 100
 	}
 	rows, err := s.db.Query(`SELECT id, ts, ip, method, path, status, ms, kind, ua,
-		user_id, username, action, slug, target
+		user_id, username, action, slug, target, req, resp
 		FROM logs ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, 0, err
@@ -625,7 +626,7 @@ func (s *Store) ListLogs(limit, offset int) ([]LogEntry, int, error) {
 		var e LogEntry
 		var ts int64
 		if err := rows.Scan(&e.ID, &ts, &e.IP, &e.Method, &e.Path, &e.Status, &e.Ms, &e.Kind, &e.UA,
-			&e.UserID, &e.Username, &e.Action, &e.Slug, &e.Target); err != nil {
+			&e.UserID, &e.Username, &e.Action, &e.Slug, &e.Target, &e.Req, &e.Resp); err != nil {
 			return nil, 0, err
 		}
 		e.TS = time.Unix(ts, 0)
@@ -646,6 +647,34 @@ func (s *Store) PurgeOldRenders(days int) {
 	}
 	cut := time.Now().AddDate(0, 0, -days).Unix()
 	_, _ = s.db.Exec(`DELETE FROM renders WHERE created_at < ?`, cut)
+}
+
+// PurgeOldLogs 清理过期行为日志；0 表示不按时间清理。
+func (s *Store) PurgeOldLogs(days int) {
+	if days <= 0 {
+		return
+	}
+	cut := time.Now().AddDate(0, 0, -days).Unix()
+	_, _ = s.db.Exec(`DELETE FROM logs WHERE ts < ?`, cut)
+}
+
+// PurgeOldVoices 清理过期音色样本：只删除未发布、且没有任何合成记录引用的音色。
+func (s *Store) PurgeOldVoices(days int) {
+	if days <= 0 {
+		return
+	}
+	cut := time.Now().AddDate(0, 0, -days).Unix()
+	_, _ = s.db.Exec(`DELETE FROM voices WHERE created_at < ? AND published = 0
+		AND id NOT IN (SELECT voice_id FROM renders WHERE voice_id > 0)`, cut)
+}
+
+// PurgeOldVoiceDemos 清理长期未访问的试听缓存；需要时会重新请求上游生成。
+func (s *Store) PurgeOldVoiceDemos(days int) {
+	if days <= 0 {
+		return
+	}
+	cut := time.Now().AddDate(0, 0, -days).Unix()
+	_, _ = s.db.Exec(`DELETE FROM voice_demos WHERE created_at < ?`, cut)
 }
 
 func truncate(s string, n int) string {

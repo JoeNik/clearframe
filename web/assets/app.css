@@ -4017,7 +4017,7 @@ body {
 }
 .act-hero > * { position: relative; }
 .act-kicker {
-  display: flex; align-items: center; gap: 9px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
   font-family: var(--mono); font-size: 10px; letter-spacing: .14em;
   text-transform: uppercase; color: rgba(243, 247, 241, .46);
 }
@@ -4026,6 +4026,16 @@ body {
   background: var(--lime); box-shadow: 0 0 0 4px rgba(198, 242, 78, .10);
   animation: actPulse 2.4s ease-out infinite;
 }
+/* 心跳不进行为流，用右上角状态灯表示服务是否在线 */
+.act-health {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: auto;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(198, 242, 78, .28);
+  color: var(--lime); font-size: 9.5px; letter-spacing: .04em; text-transform: none;
+}
+.act-health i {
+  width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none;
+}
+.act-health.is-bad { border-color: rgba(255, 99, 99, .35); color: var(--red); }
 @keyframes actPulse {
   0%, 100% { box-shadow: 0 0 0 3px rgba(198, 242, 78, .08); }
   48% { box-shadow: 0 0 0 7px rgba(198, 242, 78, 0); }
@@ -4311,6 +4321,16 @@ body {
   color: var(--text-2); font-size: 10.5px; line-height: 1.65; word-break: break-all;
 }
 .act-detail-target .btn { position: absolute; right: 6px; top: 18px; }
+.act-detail-payload { margin-top: 14px; }
+.act-detail-payload > span {
+  display: block; margin-bottom: 5px; color: var(--text-3); font-size: 10.5px;
+}
+.act-detail-payload > pre {
+  max-height: 240px; overflow: auto; margin: 0; padding: 11px 12px;
+  border-radius: 8px; background: var(--bg-3);
+  color: var(--text-2); font-size: 10.5px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-all;
+}
 .act-block-target {
   display: flex; align-items: center; gap: 12px;
   margin-bottom: 16px; padding: 12px 14px;

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -158,22 +159,31 @@ func FindReferenceVoice(key string) (ReferenceVoice, bool) {
 // Client MiMo 语音客户端
 type Client struct {
 	BaseURL string
-	APIKey  string
+	APIKey  string // 首个 Key，兼容单 Key 用法
+	APIKeys []string
 	Model   string
 	Preset  string
 	Design  string
 	Timeout time.Duration
 	HTTP    *http.Client
+	// Rotator 跨请求轮询 Key；为 nil 时按 APIKeys 顺序逐个尝试。
+	Rotator *KeyRotator
 }
 
-// New 构造客户端
+// New 构造客户端。apiKey 支持换行/逗号/分号分隔的多个 Key。
 func New(baseURL, apiKey, model, preset, design string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
+	keys := SplitKeys(apiKey)
+	first := ""
+	if len(keys) > 0 {
+		first = keys[0]
+	}
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		APIKey:  apiKey,
+		APIKey:  first,
+		APIKeys: keys,
 		Model:   model,
 		Preset:  preset,
 		Design:  design,
@@ -261,7 +271,7 @@ type asrResp struct {
 // Transcribe 用 MiMo ASR 转写一段音频。format 仅支持 wav / mp3，
 // 音频 Base64 编码后不能超过 10 MB（约 2 分钟 24kHz 单声道 WAV）。
 func (c *Client) Transcribe(ctx context.Context, audio []byte, format, language string) (string, error) {
-	if strings.TrimSpace(c.APIKey) == "" {
+	if !c.hasKey() {
 		return "", errors.New("尚未配置 MIMO API Key，请前往管理端「音色工坊」设置")
 	}
 	if len(audio) == 0 {
@@ -295,45 +305,9 @@ func (c *Client) Transcribe(ctx context.Context, audio []byte, format, language 
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/chat/completions", bytes.NewReader(raw))
+	payload, err := c.do(ctx, raw, "语音识别")
 	if err != nil {
-		return "", fmt.Errorf("构造转写请求失败: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("api-key", c.APIKey)
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return "", errors.New("语音识别响应超时，请换更短的片段重试")
-		}
-		return "", fmt.Errorf("请求语音识别服务失败: %v", err)
-	}
-	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return "", errors.New("读取语音识别响应失败")
-	}
-	if resp.StatusCode >= 400 {
-		var e asrResp
-		_ = json.Unmarshal(payload, &e)
-		msgText := e.Message
-		if e.Error != nil && e.Error.Message != "" {
-			msgText = e.Error.Message
-		}
-		if msgText == "" {
-			msgText = strings.TrimSpace(string(payload))
-			if len(msgText) > 200 {
-				msgText = msgText[:200]
-			}
-		}
-		if resp.StatusCode == http.StatusPaymentRequired ||
-			strings.Contains(strings.ToLower(msgText), "insufficient") ||
-			strings.Contains(msgText, "余额不足") {
-			return "", errors.New("MiMo 账户余额不足，请充值或切换到 FishAudio")
-		}
-		return "", fmt.Errorf("语音识别返回 %d：%s", resp.StatusCode, msgText)
+		return "", err
 	}
 	var out asrResp
 	if err := json.Unmarshal(payload, &out); err != nil {
@@ -366,9 +340,144 @@ func (c *Client) Transcribe(ctx context.Context, audio []byte, format, language 
 	return "", errors.New("语音识别返回了无法识别的文本格式")
 }
 
+func (c *Client) hasKey() bool {
+	return len(c.APIKeys) > 0 || strings.TrimSpace(c.APIKey) != ""
+}
+
+// ---------- 请求与多 Key 轮询 ----------
+
+type mimoHTTPError struct {
+	kind   string
+	status int
+	msg    string
+}
+
+func (e *mimoHTTPError) Error() string {
+	if e.status == http.StatusPaymentRequired ||
+		strings.Contains(strings.ToLower(e.msg), "insufficient") ||
+		strings.Contains(e.msg, "余额不足") {
+		return "MiMo 账户余额不足，请充值或切换到 FishAudio"
+	}
+	return fmt.Sprintf("%s返回 %d：%s", e.kind, e.status, e.msg)
+}
+
+func mimoErrorMessage(payload []byte) string {
+	var e chatResp
+	_ = json.Unmarshal(payload, &e)
+	msg := e.Message
+	if e.Error != nil && e.Error.Message != "" {
+		msg = e.Error.Message
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(string(payload))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+	}
+	return msg
+}
+
+// retryableMimoError 判断这次失败是否更像 Key 的问题（换一个 Key 可能成功）。
+func retryableMimoError(status int, msg string) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	lower := strings.ToLower(msg)
+	for _, s := range []string{"insufficient", "quota", "rate limit", "unauthorized", "invalid api key", "api key expired"} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	for _, s := range []string{"余额不足", "额度不足", "额度已用尽", "配额不足", "限流"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) keysForRequest() []string {
+	keys := c.APIKeys
+	if len(keys) == 0 && strings.TrimSpace(c.APIKey) != "" {
+		keys = SplitKeys(c.APIKey)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if c.Rotator != nil {
+		c.Rotator.SetKeys(keys)
+		if ordered := c.Rotator.Order(); len(ordered) > 0 {
+			return ordered
+		}
+	}
+	return keys
+}
+
+func (c *Client) doOnce(ctx context.Context, url string, raw []byte, key, kind string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, fmt.Errorf("构造请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("api-key", key)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("请求%s失败: %w", kind, err)
+	}
+	defer resp.Body.Close()
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, 0, fmt.Errorf("读取%s响应失败", kind)
+	}
+	return payload, resp.StatusCode, nil
+}
+
+// do 发送 MiMo 请求；上游提示 Key 不可用时自动换下一个 Key 重试。
+func (c *Client) do(ctx context.Context, raw []byte, kind string) ([]byte, error) {
+	keys := c.keysForRequest()
+	if len(keys) == 0 {
+		return nil, errors.New("尚未配置 MIMO API Key，请前往管理端「音色工坊」设置")
+	}
+	url := c.BaseURL + "/chat/completions"
+	var lastErr error
+	for i, key := range keys {
+		payload, status, err := c.doOnce(ctx, url, raw, key, kind)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%s响应超时，请缩短内容后重试", kind)
+			}
+			return nil, err
+		}
+		if status < 400 {
+			return payload, nil
+		}
+		msg := mimoErrorMessage(payload)
+		httpErr := &mimoHTTPError{kind: kind, status: status, msg: msg}
+		if !retryableMimoError(status, msg) {
+			return nil, httpErr
+		}
+		var cooldown time.Duration
+		if c.Rotator != nil {
+			cooldown = c.Rotator.Fail(key, status)
+		}
+		lastErr = httpErr
+		// 只记录 Key 序号与冷却时长，不打印 Key 本身。
+		log.Printf("[tts] MiMo Key #%d 不可用（冷却 %s）：%s", i+1, cooldown.Round(time.Second), httpErr)
+	}
+	if lastErr != nil {
+		if len(keys) > 1 {
+			return nil, fmt.Errorf("%w（已尝试 %d 个 Key）", lastErr, len(keys))
+		}
+		return nil, lastErr
+	}
+	return nil, errors.New("语音服务请求失败")
+}
+
 // Synthesize 合成语音，返回音频字节
 func (c *Client) Synthesize(ctx context.Context, req SynthRequest) ([]byte, error) {
-	if strings.TrimSpace(c.APIKey) == "" {
+	if !c.hasKey() {
 		return nil, errors.New("尚未配置 MIMO API Key，请前往管理端「音色工坊」设置")
 	}
 	if strings.TrimSpace(req.Text) == "" {
@@ -453,47 +562,9 @@ func (c *Client) synthesizeOne(ctx context.Context, req SynthRequest, text strin
 		return nil, err
 	}
 
-	url := c.BaseURL + "/chat/completions"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	payload, err := c.do(ctx, raw, "语音服务")
 	if err != nil {
-		return nil, fmt.Errorf("构造请求失败: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("api-key", c.APIKey)
-	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
-
-	resp, err := c.HTTP.Do(httpReq)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("语音服务响应超时，请缩短文本后重试")
-		}
-		return nil, fmt.Errorf("请求语音服务失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, errors.New("读取语音服务响应失败")
-	}
-	if resp.StatusCode >= 400 {
-		var e chatResp
-		_ = json.Unmarshal(payload, &e)
-		msg := e.Message
-		if e.Error != nil && e.Error.Message != "" {
-			msg = e.Error.Message
-		}
-		if msg == "" {
-			msg = strings.TrimSpace(string(payload))
-			if len(msg) > 200 {
-				msg = msg[:200]
-			}
-		}
-		if resp.StatusCode == http.StatusPaymentRequired ||
-			strings.Contains(strings.ToLower(msg), "insufficient") ||
-			strings.Contains(msg, "余额不足") {
-			return nil, errors.New("MiMo 账户余额不足，请充值或切换到 FishAudio")
-		}
-		return nil, fmt.Errorf("语音服务返回 %d：%s", resp.StatusCode, msg)
+		return nil, err
 	}
 
 	var out chatResp

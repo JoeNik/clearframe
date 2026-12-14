@@ -175,6 +175,93 @@ func istTokensMasked(v string) string {
 	return strings.Join(out, "\n")
 }
 
+// maskKeyLines 多行 API Key 逐行脱敏，空行与重复行丢弃。
+func maskKeyLines(v string) string {
+	lines := splitKeyLines(v)
+	for i := range lines {
+		if !strings.Contains(lines[i], "****") {
+			lines[i] = maskSecret(lines[i])
+		}
+	}
+	// 不在此处去重：两个短 Key 都会显示成 ****，但它们是两条独立占位，
+	// 保存时按顺序与旧 Key 配对；去重会导致静默少一个 Key。
+	return strings.Join(lines, "\n")
+}
+
+// mergeKeyLines 保存多 Key 表单时与旧值合并：
+// 明文行是新 Key；掩码行按前后缀匹配旧 Key 并保留真实值，
+// 匹配不到说明该 Key 已被删除，直接丢弃。
+func mergeKeyLines(newVal, oldVal string) string {
+	trimmed := strings.TrimSpace(newVal)
+	switch {
+	case trimmed == "":
+		return oldVal // 表单没动 Key，视为未修改
+	case strings.EqualFold(trimmed, "clear"):
+		return ""
+	}
+	newLines := splitKeyLines(newVal)
+	oldLines := splitKeyLines(oldVal)
+	used := make([]bool, len(oldLines))
+	out := make([]string, 0, len(newLines))
+	for _, line := range newLines {
+		if !strings.Contains(line, "****") {
+			out = append(out, line)
+			continue
+		}
+		head, tail := maskParts(line)
+		for i, old := range oldLines {
+			if used[i] {
+				continue
+			}
+			if head == "" && tail == "" {
+				// 短 Key 只回显 ****，没有前后缀可按，按顺序保留一条旧值。
+				out = append(out, old)
+				used[i] = true
+				break
+			}
+			if strings.HasPrefix(old, head) && strings.HasSuffix(old, tail) {
+				out = append(out, old)
+				used[i] = true
+				break
+			}
+		}
+	}
+	return strings.Join(dedupKeyLines(out), "\n")
+}
+
+func splitKeyLines(v string) []string {
+	raw := strings.Split(strings.ReplaceAll(v, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func dedupKeyLines(lines []string) []string {
+	seen := make(map[string]bool, len(lines))
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, line)
+	}
+	return out
+}
+
+func maskParts(line string) (head, tail string) {
+	idx := strings.Index(line, "****")
+	if idx < 0 {
+		return "", ""
+	}
+	return line[:idx], line[idx+4:]
+}
+
 func maskedSettings(c store.Settings) store.Settings {
 	c.XhsCookie = maskSecret(c.XhsCookie)
 	c.IstTokens = istTokensMasked(c.IstTokens)
@@ -182,8 +269,8 @@ func maskedSettings(c store.Settings) store.Settings {
 	c.UpstreamKey = maskSecret(c.UpstreamKey)
 	c.DouyinSidecarKey = maskSecret(c.DouyinSidecarKey)
 	c.SMTPPass = maskSecret(c.SMTPPass)
-	c.TTS.APIKey = maskSecret(c.TTS.APIKey)
-	c.TTS.Fish.APIKey = maskSecret(c.TTS.Fish.APIKey)
+	c.TTS.APIKey = maskKeyLines(c.TTS.APIKey)
+	c.TTS.Fish.APIKey = maskKeyLines(c.TTS.Fish.APIKey)
 	// Providers 是切片：值拷贝只复制了 header，直接改元素会污染 Store 内存里的真实
 	// 密钥，之后任何一次保存都会把掩码写进数据库。这里先复制一份再脱敏。
 	if len(c.TTS.Enhance.Providers) > 0 {
@@ -219,7 +306,7 @@ func preserveSecrets(cfg *store.Settings, old store.Settings) {
 	keepStrict(&cfg.UpstreamKey, old.UpstreamKey)
 	keepStrict(&cfg.DouyinSidecarKey, old.DouyinSidecarKey)
 	keepStrict(&cfg.SMTPPass, old.SMTPPass)
-	keepStrict(&cfg.TTS.APIKey, old.TTS.APIKey)
+	cfg.TTS.APIKey = mergeKeyLines(cfg.TTS.APIKey, old.TTS.APIKey)
 	keepStrict(&cfg.PlaygroundKey, old.PlaygroundKey)
 	// AI 标签增强供应商密钥：按 ID 对位保留
 	oldProv := map[string]string{}
@@ -234,10 +321,8 @@ func preserveSecrets(cfg *store.Settings, old store.Settings) {
 			}
 		}
 	}
-	// FishAudio
-	if v := strings.TrimSpace(cfg.TTS.Fish.APIKey); v == "" || strings.Contains(v, "****") {
-		cfg.TTS.Fish.APIKey = old.TTS.Fish.APIKey
-	}
+	// FishAudio：支持多 Key（每行一个），掩码行按位置/前后缀保留真实值。
+	cfg.TTS.Fish.APIKey = mergeKeyLines(cfg.TTS.Fish.APIKey, old.TTS.Fish.APIKey)
 }
 
 func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +367,12 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 	if cfg.SessionTTLHours > 24*365 {
 		cfg.SessionTTLHours = 24 * 365
 	}
+	if cfg.LogKeepDay < 0 {
+		cfg.LogKeepDay = 0
+	}
+	if cfg.LogKeepDay > 3650 {
+		cfg.LogKeepDay = 3650
+	}
 	if cfg.UpstreamSyncIntervalMin < 15 {
 		cfg.UpstreamSyncIntervalMin = 15
 	}
@@ -311,6 +402,18 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 	}
 	if cfg.TTS.TimeoutSec <= 0 {
 		cfg.TTS.TimeoutSec = 90
+	}
+	if cfg.TTS.KeepRenderDay < 0 {
+		cfg.TTS.KeepRenderDay = 0
+	}
+	if cfg.TTS.KeepRenderDay > 3650 {
+		cfg.TTS.KeepRenderDay = 3650
+	}
+	if cfg.TTS.VoiceKeepDay < 0 {
+		cfg.TTS.VoiceKeepDay = 0
+	}
+	if cfg.TTS.VoiceKeepDay > 3650 {
+		cfg.TTS.VoiceKeepDay = 3650
 	}
 	if cfg.TTS.Provider != "fish" {
 		cfg.TTS.Provider = "mimo"

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -20,19 +21,30 @@ import (
 // 文档：https://docs.fish.audio/api-reference
 type FishClient struct {
 	BaseURL string
+	// APIKey 兼容旧调用，多 Key 时保存第一个；实际请求使用 APIKeys。
 	APIKey  string
+	APIKeys []string
 	HTTP    *http.Client
+	// Rotator 跨请求轮询 Key；为 nil 时按 APIKeys 顺序逐个尝试。
+	Rotator *KeyRotator
 }
 
-// NewFish 构造 FishAudio 客户端。超时统一由调用方 context 控制，
+// NewFish 构造 FishAudio 客户端。apiKey 支持换行/逗号分隔的多个 Key，
+// 额度耗尽的 Key 会在后续请求中被自动跳过。超时统一由调用方 context 控制，
 // 因为音色模型创建（含 ASR）耗时明显长于普通合成。
 func NewFish(baseURL, apiKey string) *FishClient {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "https://api.fish.audio"
 	}
+	keys := SplitKeys(apiKey)
+	first := ""
+	if len(keys) > 0 {
+		first = keys[0]
+	}
 	return &FishClient{
 		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		APIKey:  strings.TrimSpace(apiKey),
+		APIKey:  first,
+		APIKeys: keys,
 		HTTP:    &http.Client{},
 	}
 }
@@ -61,21 +73,80 @@ func (e *FishHTTPError) Error() string {
 }
 
 func (c *FishClient) ensureKey() error {
-	if c.APIKey == "" {
+	if len(c.APIKeys) == 0 {
 		return errors.New("尚未配置 FishAudio API Key，请前往管理端「音色工坊」设置")
 	}
 	return nil
+}
+
+// orderedKeys 返回本次请求的 Key 尝试顺序。Rotator 跨请求轮转，
+// 并优先返回未冷却的 Key；没有 Rotator 时保持配置顺序。
+func (c *FishClient) orderedKeys() []string {
+	if c.Rotator == nil {
+		return c.APIKeys
+	}
+	c.Rotator.SetKeys(c.APIKeys)
+	if keys := c.Rotator.Order(); len(keys) > 0 {
+		return keys
+	}
+	return c.APIKeys
 }
 
 func (c *FishClient) do(ctx context.Context, method, path string, body io.Reader, contentType string, extra map[string]string) ([]byte, error) {
 	if err := c.ensureKey(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
-	if err != nil {
-		return nil, fmt.Errorf("构造 FishAudio 请求失败: %w", err)
+	// 多 Key 重试需要可重复读取的请求体；统一先读入内存。
+	var raw []byte
+	if body != nil {
+		var err error
+		raw, err = io.ReadAll(body)
+		if err != nil {
+			return nil, fmt.Errorf("读取 FishAudio 请求体失败: %w", err)
+		}
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+	keys := c.orderedKeys()
+	var lastErr error
+	for i, key := range keys {
+		payload, retry, err := c.doOnce(ctx, key, method, path, raw, contentType, extra)
+		if err == nil {
+			return payload, nil
+		}
+		lastErr = err
+		if !retry {
+			return nil, err
+		}
+		status := 0
+		var fe *FishHTTPError
+		if errors.As(err, &fe) {
+			status = fe.Status
+		}
+		cooldown := c.Rotator.Fail(key, status)
+		// 只记录 Key 序号与冷却时长，不打印 Key 本身。
+		log.Printf("[tts] FishAudio Key #%d 不可用（冷却 %s）: %v", i+1, cooldown, err)
+	}
+	if lastErr != nil && len(keys) > 1 {
+		return nil, fmt.Errorf("%w（已尝试 %d 个 Key）", lastErr, len(keys))
+	}
+	if lastErr == nil {
+		lastErr = errors.New("FishAudio 请求失败")
+	}
+	return nil, lastErr
+}
+
+// doOnce 用指定 Key 发一次请求。retry 表示该错误适合换下一个 Key 重试
+// （鉴权失败、额度不足、无权限、限流）。
+func (c *FishClient) doOnce(ctx context.Context, key, method, path string, raw []byte, contentType string, extra map[string]string) ([]byte, bool, error) {
+	var reader io.Reader
+	if raw != nil {
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
+	if err != nil {
+		return nil, false, fmt.Errorf("构造 FishAudio 请求失败: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -87,14 +158,14 @@ func (c *FishClient) do(ctx context.Context, method, path string, body io.Reader
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, errors.New("FishAudio 响应超时，请缩短文本后重试")
+			return nil, false, errors.New("FishAudio 响应超时，请缩短文本后重试")
 		}
-		return nil, fmt.Errorf("请求 FishAudio 失败: %v", err)
+		return nil, false, fmt.Errorf("请求 FishAudio 失败: %v", err)
 	}
 	defer resp.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return nil, errors.New("读取 FishAudio 响应失败")
+		return nil, false, errors.New("读取 FishAudio 响应失败")
 	}
 	if resp.StatusCode >= 400 {
 		msg := ""
@@ -120,9 +191,13 @@ func (c *FishClient) do(ctx context.Context, method, path string, body io.Reader
 				msg = string([]rune(msg)[:200])
 			}
 		}
-		return nil, &FishHTTPError{Status: resp.StatusCode, Message: msg}
+		retry := resp.StatusCode == http.StatusUnauthorized ||
+			resp.StatusCode == http.StatusPaymentRequired ||
+			resp.StatusCode == http.StatusForbidden ||
+			resp.StatusCode == http.StatusTooManyRequests
+		return nil, retry, &FishHTTPError{Status: resp.StatusCode, Message: msg}
 	}
-	return payload, nil
+	return payload, false, nil
 }
 
 // Synthesize 合成语音。refID 为空时使用 FishAudio 默认音色；model 为请求头中的模型名。

@@ -37,6 +37,44 @@ func TestSaveDecodeDoesNotClobberSavedProviderKey(t *testing.T) {
 	}
 }
 
+// MiMo 多 Key：后台回显每个 Key 的掩码，原样保存不能丢 Key；
+// 保留一条掩码并新增一条时，只替换被删除的那条。
+func TestPreserveSecretsKeepsMimoMultiKeys(t *testing.T) {
+	base := store.DefaultSettings()
+	base.TTS.APIKey = "test-key-alpha-1111\ntest-key-beta-2222"
+
+	masked := maskedSettings(base)
+	if masked.TTS.APIKey == base.TTS.APIKey || !strings.Contains(masked.TTS.APIKey, "****") ||
+		strings.Contains(masked.TTS.APIKey, "alpha") || strings.Contains(masked.TTS.APIKey, "beta") {
+		t.Fatalf("多 Key 没有逐行脱敏: %q", masked.TTS.APIKey)
+	}
+	cfg := base.Clone()
+	old := cfg.Clone()
+	body, _ := json.Marshal(map[string]any{"tts": map[string]any{"apiKey": masked.TTS.APIKey}})
+	if err := json.Unmarshal(body, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	preserveSecrets(&cfg, old)
+	if cfg.TTS.APIKey != base.TTS.APIKey {
+		t.Fatalf("原样保存后 Key 被改写: %q", cfg.TTS.APIKey)
+	}
+
+	lines := strings.Split(masked.TTS.APIKey, "\n")
+	cfg2 := base.Clone()
+	old2 := cfg2.Clone()
+	body2, _ := json.Marshal(map[string]any{"tts": map[string]any{
+		"apiKey": lines[0] + "\ntest-key-gamma-3333",
+	}})
+	if err := json.Unmarshal(body2, &cfg2); err != nil {
+		t.Fatal(err)
+	}
+	preserveSecrets(&cfg2, old2)
+	want := "test-key-alpha-1111\ntest-key-gamma-3333"
+	if cfg2.TTS.APIKey != want {
+		t.Fatalf("删除旧 Key 并新增后结果不对: %q", cfg2.TTS.APIKey)
+	}
+}
+
 // 回归：maskedSettings 不能修改传入的 Settings（Providers 切片会共享底层数组）。
 // 之前的实现会把 Store 内存里的真实密钥逐步改成 ****，随后任意保存都会落库。
 func TestMaskedSettingsDoesNotMutateSource(t *testing.T) {

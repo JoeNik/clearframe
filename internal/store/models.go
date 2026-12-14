@@ -159,6 +159,9 @@ type LogEntry struct {
 	Action   string    `json:"action"`
 	Slug     string    `json:"slug"`
 	Target   string    `json:"target"`
+	// Req / Resp 是脱敏、截断后的请求与响应摘要，供后台排查问题。
+	Req  string `json:"req"`
+	Resp string `json:"resp"`
 }
 
 // FishVoicePreset FishAudio 预置音色（公共音色库里的模型）
@@ -226,23 +229,26 @@ type TTSEnhanceConfig struct {
 
 // TTSConfig 音色工坊配置（MiMo 与 FishAudio 双供应商）
 type TTSConfig struct {
-	Enabled       bool             `json:"enabled"`
-	Provider      string           `json:"provider"` // 默认供应商：mimo | fish
-	MimoEnabled   bool             `json:"mimoEnabled"`
-	BaseURL       string           `json:"baseUrl"`
-	APIKey        string           `json:"apiKey"`
-	Model         string           `json:"model"`
-	DesignModel   string           `json:"designModel"`
-	PresetModel   string           `json:"presetModel"`
-	DefaultVoice  string           `json:"defaultVoice"`
-	MaxUploadMB   int              `json:"maxUploadMb"`
-	MaxVideoMB    int              `json:"maxVideoMb"`
-	MaxChars      int              `json:"maxChars"`
-	TimeoutSec    int              `json:"timeoutSec"`
-	GuestAllowed  bool             `json:"guestAllowed"`
-	KeepRenderDay int              `json:"keepRenderDays"`
-	Fish          FishTTSConfig    `json:"fish"`
-	Enhance       TTSEnhanceConfig `json:"enhance"`
+	Enabled       bool   `json:"enabled"`
+	Provider      string `json:"provider"` // 默认供应商：mimo | fish
+	MimoEnabled   bool   `json:"mimoEnabled"`
+	BaseURL       string `json:"baseUrl"`
+	APIKey        string `json:"apiKey"`
+	Model         string `json:"model"`
+	DesignModel   string `json:"designModel"`
+	PresetModel   string `json:"presetModel"`
+	DefaultVoice  string `json:"defaultVoice"`
+	MaxUploadMB   int    `json:"maxUploadMb"`
+	MaxVideoMB    int    `json:"maxVideoMb"`
+	MaxChars      int    `json:"maxChars"`
+	TimeoutSec    int    `json:"timeoutSec"`
+	GuestAllowed  bool   `json:"guestAllowed"`
+	KeepRenderDay int    `json:"keepRenderDays"`
+	// VoiceKeepDay 音色样本保留天数；0 表示不自动删除。
+	// 只清理超过期限、未发布且没有合成记录引用的音色，避免误删正在使用的音色。
+	VoiceKeepDay int              `json:"voiceKeepDays"`
+	Fish         FishTTSConfig    `json:"fish"`
+	Enhance      TTSEnhanceConfig `json:"enhance"`
 }
 
 // Settings 全站配置
@@ -273,6 +279,8 @@ type Settings struct {
 	IstDailyQuota int    `json:"istDailyQuota"`
 	// 登录会话有效期（小时）：作用于 Cookie MaxAge 与会话过期时间，改后对新登录生效
 	SessionTTLHours int `json:"sessionTtlHours"`
+	// 行为日志保留天数：0 表示不按时间清理（仍受 5 万条上限约束）
+	LogKeepDay int `json:"logKeepDays"`
 	// 邮件服务（SMTP）：找回密码与邮箱绑定的验证码发信通道
 	SMTPHost        string   `json:"smtpHost"`
 	SMTPPort        int      `json:"smtpPort"`
@@ -368,6 +376,7 @@ func DefaultSettings() Settings {
 		MaxBodyMB:               4,
 		BanMinutes:              15,
 		SessionTTLHours:         720, // 登录会话默认 30 天
+		LogKeepDay:              30,
 		CapabilitiesEnabled:     true,
 		AuthorsEnabled:          true,
 		IstEnabled:              true,
@@ -392,6 +401,7 @@ func DefaultSettings() Settings {
 			TimeoutSec:    90,
 			GuestAllowed:  true,
 			KeepRenderDay: 30,
+			VoiceKeepDay:  0, // 默认不自动删除音色样本，由管理员显式开启
 			Fish: FishTTSConfig{
 				Enabled:      false,
 				BaseURL:      "https://api.fish.audio",

@@ -854,6 +854,8 @@
       '<div class="form-grid">' +
       field('登录会话有效期 (小时)', num('sessionTtlHours', s.sessionTtlHours),
         '登录 Cookie 的有效期，默认 720（30 天）；修改后对新登录生效') +
+      field('行为日志保留 (天)', num('logKeepDays', s.logKeepDays),
+        '0 = 不按时间清理；无论是否开启，都只保留最近 5 万条') +
       field('每 IP 每分钟请求数', num('rateLimitPerMin', s.rateLimitPerMin)) +
       field('突发容量', num('rateLimitBurst', s.rateLimitBurst)) +
       field('请求体上限 (MB)', num('maxBodyMb', s.maxBodyMb)) +
@@ -1335,6 +1337,8 @@
       field('视频文件上限 (MB)', num('maxVideoMb', t.maxVideoMb)) +
       field('文本字数上限', num('maxChars', t.maxChars)) +
       field('记录保留 (天)', num('keepRenderDays', t.keepRenderDays)) +
+      field('音色样本保留 (天)', num('voiceKeepDays', t.voiceKeepDays),
+        '0 = 不自动删除音色；仅清理未发布且无合成记录引用的样本，试听缓存固定 30 天清理') +
       '</div>' +
       '<div class="panel-note">上传的音频/视频会统一转成 24kHz 单声道 WAV、去首尾静音并截到 30 秒，以提高音色复刻相似度。视频抽取音轨依赖服务端安装 ffmpeg（Docker 镜像已内置）。</div>' +
       '</div></div>' +
@@ -1345,8 +1349,8 @@
       '</div><div class="panel-body">' +
       sw('mimoEnabled', t.mimoEnabled, '启用 MiMo 供应商') +
       field('接口地址', input('baseUrl', t.baseUrl)) +
-      field('API Key', input('apiKey', t.apiKey, 'sk-...'),
-        '仅保存在服务端数据库中，任何前台接口都不会返回该值') +
+      field('API Key（每行一个）', ta('apiKey', t.apiKey, 'sk-...\nsk-...', 3),
+        '支持多个 Key，余额不足或限流会自动切换；仅保存在服务端数据库中，任何前台接口都不会返回该值') +
       '<div class="form-grid">' +
       field('克隆模型', input('model', t.model)) +
       field('预置音色模型', input('presetModel', t.presetModel)) +
@@ -1363,8 +1367,8 @@
       '<div>' +
       sw('fish.enabled', !!f.enabled, '启用 FishAudio 供应商') +
       field('接口地址', input('fish.baseUrl', f.baseUrl || 'https://api.fish.audio')) +
-      field('API Key', input('fish.apiKey', f.apiKey, 'fish-...'),
-        '与 MiMo 独立配置；关闭供应商后前台不再显示该分组') +
+      field('API Key（每行一个）', ta('fish.apiKey', f.apiKey, 'sk-...\nsk-...', 3),
+        '支持多个 Key，额度耗尽会自动切换；与 MiMo 独立配置，关闭供应商后前台不再显示该分组') +
       field('可用模型（每行一个）', ta('fish.modelsRaw', fishModels, 's3-pro\ns3-pro-free\ns2.1-pro\ns2-pro', 4),
         '前台下拉框展示的模型；只有列表内的值会被接受') +
       field('默认模型', input('fish.defaultModel', f.defaultModel),
@@ -1488,6 +1492,7 @@
       '</div>' +
       '<div class="enhance-test-actions">' +
       '<button class="btn btn-primary btn-sm" id="btnEnhanceTest" type="button">测试标签增强</button>' +
+      '<button class="btn btn-ghost btn-sm" id="btnDirectSynth" type="button">直接试听</button>' +
       '<span id="enhanceTestStatus" class="field-hint"></span>' +
       '</div>' +
       '</div>' +
@@ -1866,6 +1871,47 @@
       });
     });
 
+    async function runEnhanceSynth(text) {
+      const voiceSel = $('#enhanceTestVoice');
+      const picked = voiceSel && enhanceTab === 'fish' ? voiceSel.selectedOptions[0] : null;
+      const mimoSel = $('#enhanceTestMimoVoice');
+      const s = await api.post('/api/admin/tts/enhance/synth', {
+        text: text, target: enhanceTab,
+        refId: picked ? voiceSel.value : '',
+        voiceName: picked ? (picked.getAttribute('data-name') || '') : '',
+        voice: enhanceTab === 'mimo' && mimoSel ? mimoSel.value : ''
+      });
+      const aWrap = $('#enhanceTestAudioWrap');
+      const aEl = $('#enhanceTestAudio');
+      const aMeta = $('#enhanceTestAudioMeta');
+      aEl.src = s.audio;
+      aMeta.textContent = (s.ms || 0) + 'ms · ' + (s.voice || '') + ' · ' + (s.model || '') +
+        (s.duration ? ' · ' + (s.duration / 1000).toFixed(1) + 's' : '');
+      aWrap.classList.remove('hidden');
+      aEl.play().catch(function () {});
+      return s;
+    }
+
+    const directBtn = $('#btnDirectSynth');
+    if (directBtn) {
+      directBtn.addEventListener('click', async function () {
+        const text = ($('#enhanceTestText').value || '').trim();
+        const status = $('#enhanceTestStatus');
+        if (!text) { toast('请填写测试文本', 'err'); return; }
+        directBtn.disabled = true;
+        directBtn.innerHTML = '<span class="spinner"></span> 合成中';
+        status.textContent = '';
+        try {
+          await runEnhanceSynth(text);
+          status.innerHTML = '<span class="tag tag-free">试听完成（未调用 AI）</span>';
+        } catch (e) {
+          status.innerHTML = '<span class="tag tag-off">试听失败：' + esc(e.message) + '</span>';
+        }
+        directBtn.disabled = false;
+        directBtn.textContent = '直接试听';
+      });
+    }
+
     const enhTestBtn = $('#btnEnhanceTest');
     if (enhTestBtn) {
       enhTestBtn.addEventListener('click', async function () {
@@ -1901,25 +1947,11 @@
           const synthOn = $('#enhanceTestSynth');
           const aWrap = $('#enhanceTestAudioWrap');
           const aEl = $('#enhanceTestAudio');
-          const aMeta = $('#enhanceTestAudioMeta');
           aEl.pause(); aEl.removeAttribute('src'); aWrap.classList.add('hidden');
           if (synthOn && synthOn.checked) {
             enhTestBtn.innerHTML = '<span class="spinner"></span> 合成中';
             try {
-              const voiceSel = $('#enhanceTestVoice');
-              const picked = voiceSel && enhanceTab === 'fish' ? voiceSel.selectedOptions[0] : null;
-              const mimoSel = $('#enhanceTestMimoVoice');
-              const s = await api.post('/api/admin/tts/enhance/synth', {
-                text: r.output, target: enhanceTab,
-                refId: picked ? voiceSel.value : '',
-                voiceName: picked ? (picked.getAttribute('data-name') || '') : '',
-                voice: enhanceTab === 'mimo' && mimoSel ? mimoSel.value : ''
-              });
-              aEl.src = s.audio;
-              aMeta.textContent = (s.ms || 0) + 'ms · ' + (s.voice || '') + ' · ' + (s.model || '') +
-                (s.duration ? ' · ' + (s.duration / 1000).toFixed(1) + 's' : '');
-              aWrap.classList.remove('hidden');
-              aEl.play().catch(function () {});
+              await runEnhanceSynth(r.output);
               status.innerHTML = '<span class="tag tag-free">测试通过</span>';
             } catch (se) {
               status.innerHTML = '<span class="tag tag-free">AI 标签通过</span> <span class="tag tag-off">TTS 失败：' + esc(se.message) + '</span>';
@@ -2702,7 +2734,23 @@
         viewActivity();
       });
     });
+    checkActHealth();
     await loadActTab();
+  }
+
+  // 心跳不再写进行为流；这里单独探测一次，用状态灯表示服务是否正常。
+  async function checkActHealth() {
+    const el = $('#actHealth');
+    if (!el) return;
+    let ok = false;
+    try {
+      const res = await fetch('/api/public/health', { credentials: 'same-origin', cache: 'no-store' });
+      ok = res.ok;
+    } catch (_) {
+      ok = false;
+    }
+    el.classList.toggle('is-bad', !ok);
+    el.innerHTML = '<i></i>' + (ok ? '服务正常' : '服务异常');
   }
 
   async function loadActTab() {
@@ -2822,7 +2870,8 @@
 
     return '<section class="act-hero">' +
       '<div class="act-hero-copy">' +
-      '<div class="act-kicker"><span class="act-live"></span>行为信号 · ' + actRangeText(ACT.days) + '</div>' +
+      '<div class="act-kicker"><span class="act-live"></span>行为信号 · ' + actRangeText(ACT.days) +
+      '<span class="act-health" id="actHealth"><i></i>服务正常</span></div>' +
       '<div class="act-total"><b>' + actNum(s.total) + '</b><span>次行为</span></div>' +
       '<div class="act-readouts">' +
       actReadout('独立账号', actNum(s.users), '含登录名') +
@@ -2970,6 +3019,10 @@
       row('结果', '<span class="mono ' + (e.status >= 400 ? 'act-red' : 'act-green') + '">' +
         esc(String(e.status || '—')) + '</span> · ' + actDuration(e.ms)) +
       target +
+      (e.req ? '<div class="act-detail-payload"><span>请求内容</span><pre class="mono">' +
+        esc(e.req) + '</pre></div>' : '') +
+      (e.resp ? '<div class="act-detail-payload"><span>返回内容</span><pre class="mono">' +
+        esc(e.resp) + '</pre></div>' : '') +
       (e.ua ? '<div class="act-detail-ua"><span>User-Agent</span><div class="mono">' + esc(e.ua) + '</div></div>' : '') +
       '</div>';
     const foot = '<button type="button" class="btn btn-ghost" data-act-close>关闭</button>' +
@@ -3058,6 +3111,15 @@
     bindActFiles();
   }
 
+  function actRetentionText() {
+    const t = (SETTINGS && SETTINGS.tts) || {};
+    const renderDays = Number(t.keepRenderDays) || 0;
+    const voiceDays = Number(t.voiceKeepDays) || 0;
+    return (renderDays ? '合成记录保留 ' + renderDays + ' 天' : '合成记录不按时间清理') +
+      '；' + (voiceDays ? '音色样本保留 ' + voiceDays + ' 天（仅未发布且无引用）' : '音色样本不自动删除') +
+      '；试听缓存保留 30 天。';
+  }
+
   function actFilesHTML(d, parseD) {
     const s = d.summary || {};
     const items = d.items || [];
@@ -3102,7 +3164,8 @@
       voicePct + '% 为音色样本</span></div><div class="act-storage-bar"><i style="width:' + voicePct +
       '%"></i><b style="width:' + (100 - voicePct) + '%"></b></div>' +
       '<div class="act-storage-legend"><span><i class="voice"></i>音色样本</span><span><i class="render"></i>合成音频</span></div>' +
-      '<p>这里的文件仍保存在本地数据库中。删除是不可撤销的，请确认用户已不再需要。</p></div></section>' +
+      '<p>这里的文件仍保存在本地数据库中。删除是不可撤销的，请确认用户已不再需要。</p>' +
+      '<p>自动清理：' + actRetentionText() + '</p></div></section>' +
       '<div class="act-toolbar"><div class="act-range" role="group" aria-label="文件类型">' +
       [['all', '全部'], ['voice', '音色样本'], ['render', '合成音频']].map(function (x) {
         return '<button type="button" data-atype="' + x[0] + '" class="' +

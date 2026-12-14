@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"jxivideo/internal/store"
+	"jxivideo/internal/tts"
 )
 
 // Server 聚合依赖
@@ -33,6 +34,9 @@ type Server struct {
 	// 起零数据多 Token 调度：当日失败的 token 记下来换下一个，跨天自动清理
 	istTokMu  sync.Mutex
 	istBadTok map[string]bool
+	// FishAudio / MiMo 多 Key 轮询：额度耗尽的 Key 跨请求跳过，重启后重置。
+	fishKeys *tts.KeyRotator
+	mimoKeys *tts.KeyRotator
 }
 
 // New 构造服务
@@ -50,6 +54,8 @@ func New(st *store.Store, assets embed.FS) *Server {
 		trustFwd:  os.Getenv("TRUST_PROXY") == "1",
 		assetVer:  assetVersion(mustSub(sub, "assets")),
 		istBadTok: map[string]bool{},
+		fishKeys:  tts.NewKeyRotator(),
+		mimoKeys:  tts.NewKeyRotator(),
 	}
 	s.routes()
 	go s.housekeeping()

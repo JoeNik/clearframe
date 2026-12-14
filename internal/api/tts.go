@@ -21,12 +21,16 @@ import (
 
 func (s *Server) ttsClient() (*tts.Client, store.TTSConfig) {
 	cfg := s.st.Settings().TTS
-	return tts.New(cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.PresetModel, cfg.DesignModel,
-		time.Duration(cfg.TimeoutSec)*time.Second), cfg
+	c := tts.New(cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.PresetModel, cfg.DesignModel,
+		time.Duration(cfg.TimeoutSec)*time.Second)
+	c.Rotator = s.mimoKeys
+	return c, cfg
 }
 
 func (s *Server) fishClient(t store.TTSConfig) *tts.FishClient {
-	return tts.NewFish(t.Fish.BaseURL, t.Fish.APIKey)
+	fc := tts.NewFish(t.Fish.BaseURL, t.Fish.APIKey)
+	fc.Rotator = s.fishKeys
+	return fc
 }
 
 // defaultProvider 返回站点默认音色供应商

@@ -232,7 +232,7 @@ func (s *Store) ListActivity(f ActivityFilter) ([]ActivityItem, int, error) {
 		offset = 0
 	}
 	q := `SELECT id, ts, ip, method, path, status, ms, kind, ua,
-		user_id, username, action, slug, target
+		user_id, username, action, slug, target, req, resp
 		FROM logs WHERE ` + where + ` ORDER BY id DESC LIMIT ? OFFSET ?`
 	rows, err := s.db.Query(q, append(args, limit, offset)...)
 	if err != nil {
@@ -245,7 +245,7 @@ func (s *Store) ListActivity(f ActivityFilter) ([]ActivityItem, int, error) {
 		var e LogEntry
 		var ts int64
 		if err := rows.Scan(&e.ID, &ts, &e.IP, &e.Method, &e.Path, &e.Status, &e.Ms, &e.Kind, &e.UA,
-			&e.UserID, &e.Username, &e.Action, &e.Slug, &e.Target); err != nil {
+			&e.UserID, &e.Username, &e.Action, &e.Slug, &e.Target, &e.Req, &e.Resp); err != nil {
 			return nil, 0, err
 		}
 		e.TS = time.Unix(ts, 0)

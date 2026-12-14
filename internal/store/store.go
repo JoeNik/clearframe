@@ -205,7 +205,9 @@ CREATE TABLE IF NOT EXISTS logs (
   username TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL DEFAULT '',
   slug TEXT NOT NULL DEFAULT '',
-  target TEXT NOT NULL DEFAULT ''
+  target TEXT NOT NULL DEFAULT '',
+  req TEXT NOT NULL DEFAULT '',
+  resp TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts);
 
@@ -347,6 +349,9 @@ func (s *Store) migrate() error {
 		{"logs", "action", "TEXT NOT NULL DEFAULT ''"},
 		{"logs", "slug", "TEXT NOT NULL DEFAULT ''"},
 		{"logs", "target", "TEXT NOT NULL DEFAULT ''"},
+		// 请求/响应摘要：脱敏并截断后存库，行为监控详情里展开查看
+		{"logs", "req", "TEXT NOT NULL DEFAULT ''"},
+		{"logs", "resp", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		_, _ = s.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.def)
 	}
