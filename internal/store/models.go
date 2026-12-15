@@ -138,6 +138,10 @@ type Render struct {
 	// Enhance / Traditional 记录这条音频实际是否使用了 AI 情感标签、台语化朗读。
 	Enhance     bool `json:"enhance"`
 	Traditional bool `json:"traditional"`
+	// SegmentIndex / SegmentTotal 记录批量合成中的分段位置（1 起）。
+	// 单独生成时为 0/0，前台据此显示「分段(1/3)」并便于在记录里区分。
+	SegmentIndex int `json:"segmentIndex,omitempty"`
+	SegmentTotal int `json:"segmentTotal,omitempty"`
 }
 
 // AdSlot 广告位

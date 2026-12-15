@@ -341,3 +341,64 @@ func TestSynthesizeToneForcesAIAndJoinsPrompt(t *testing.T) {
 		t.Fatalf("rejected tone must not reach upstreams, got %d + %d", aiCalls, ttsCalls)
 	}
 }
+
+// 批量分段位置落库，记录列表和下载命名才能区分「分段(2/3)」。
+func TestSynthesizeStoresSegmentMetadata(t *testing.T) {
+	var calls int32
+	srv := mockMimoAudio(t, &calls)
+	defer srv.Close()
+
+	cfg := baseMimoCfg()
+	cfg.TTS.BaseURL = srv.URL + "/v1"
+	s := newCacheFlowServer(t, cfg)
+
+	body := map[string]any{
+		"provider": "mimo", "mode": "preset", "preset": "冰糖",
+		"text": "第二段内容", "format": "wav", "enhance": false,
+		"segmentIndex": 2, "segmentTotal": 3,
+	}
+	status, out := postSynth(t, s, body)
+	if status != http.StatusOK {
+		t.Fatalf("synthesis failed: %d %v", status, out)
+	}
+	r, _ := out["render"].(map[string]any)
+	if idx, _ := r["segmentIndex"].(float64); int(idx) != 2 {
+		t.Fatalf("render should keep segment index: %v", r)
+	}
+	if total, _ := r["segmentTotal"].(float64); int(total) != 3 {
+		t.Fatalf("render should keep segment total: %v", r)
+	}
+	firstID := synthRenderID(out)
+
+	// 同一分段重复请求命中缓存；同一句话放到别的分段则不能复用，
+	// 否则记录里的「分段(2/3)」会串到另一段上。
+	_, again := postSynth(t, s, body)
+	if !synthBool(again, "cached") || synthRenderID(again) != firstID {
+		t.Fatalf("same segment should reuse its render: %v", again)
+	}
+	moved := cloneSynthBody(body)
+	moved["segmentIndex"] = 1
+	_, movedOut := postSynth(t, s, moved)
+	if synthBool(movedOut, "cached") || synthRenderID(movedOut) == firstID {
+		t.Fatalf("same text at another segment should create its own render: %v", movedOut)
+	}
+
+	list, err := s.st.ListRenders("", 10)
+	if err != nil || len(list) != 2 || list[1].SegmentIndex != 2 || list[1].SegmentTotal != 3 {
+		t.Fatalf("stored render should carry segment metadata: %+v %v", list, err)
+	}
+
+	// 不完整的分段信息按单独生成处理，不阻断音频，也不写入错误标签。
+	bad := cloneSynthBody(body)
+	bad["text"] = "位置不合法的分段"
+	bad["segmentIndex"] = 5
+	bad["segmentTotal"] = 3
+	_, badOut := postSynth(t, s, bad)
+	badRender, _ := badOut["render"].(map[string]any)
+	if idx, _ := badRender["segmentIndex"].(float64); idx != 0 {
+		t.Fatalf("invalid segment index should be dropped: %v", badRender)
+	}
+	if total, _ := badRender["segmentTotal"].(float64); total != 0 {
+		t.Fatalf("invalid segment total should be dropped: %v", badRender)
+	}
+}

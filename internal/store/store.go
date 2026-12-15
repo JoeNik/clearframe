@@ -183,7 +183,9 @@ CREATE TABLE IF NOT EXISTS renders (
   created_at INTEGER NOT NULL,
   cache_key TEXT NOT NULL DEFAULT '',
   enhance INTEGER NOT NULL DEFAULT 0,
-  traditional INTEGER NOT NULL DEFAULT 0
+  traditional INTEGER NOT NULL DEFAULT 0,
+  segment_index INTEGER NOT NULL DEFAULT 0,
+  segment_total INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_renders_owner ON renders(owner);
 
@@ -360,6 +362,9 @@ func (s *Store) migrate() error {
 		// 请求/响应摘要：脱敏并截断后存库，行为监控详情里展开查看
 		{"logs", "req", "TEXT NOT NULL DEFAULT ''"},
 		{"logs", "resp", "TEXT NOT NULL DEFAULT ''"},
+		// 批量合成的分段位置：老记录为 0/0，前台不显示分段标签
+		{"renders", "segment_index", "INTEGER NOT NULL DEFAULT 0"},
+		{"renders", "segment_total", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		_, _ = s.db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.def)
 	}

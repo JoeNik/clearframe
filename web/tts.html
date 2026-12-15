@@ -137,12 +137,21 @@
 
         <div id="synthResult" class="result-card hidden">
           <div class="result-head">
-            <span class="result-flag">生成结果</span>
+            <span class="result-flag" id="synthResultFlag">生成结果</span>
             <span id="synthMeta" class="result-meta"></span>
             <span class="sp"></span>
             <a class="btn btn-ghost btn-xs" id="btnDlOne" href="#" download>下载 WAV</a>
           </div>
           <audio id="synthPlayer" controls preload="none"></audio>
+          <div class="result-segments hidden" id="synthSegments">
+            <div class="result-seg-head">
+              <span>本批分段</span>
+              <span class="seg-summary" id="segSummary"></span>
+              <span class="sp"></span>
+              <span class="field-hint">点任意一段切换试听</span>
+            </div>
+            <div class="seg-list" id="segList"></div>
+          </div>
           <div class="trad-final hidden" id="tradFinal">
             <div class="trad-final-head">台語化文本（自動轉換，供核對）<button class="btn btn-quiet btn-xs" id="btnTradCopy" type="button">复制</button></div>
             <div class="trad-final-body" id="tradFinalBody"></div>

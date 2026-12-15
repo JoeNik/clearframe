@@ -55,6 +55,15 @@
   let designSelected = -1;
   let designAudio = null;
   let designPlaying = -1;
+  // 本次批量生成的各段结果；batchTotal 记录本批总段数，
+  // activeSeg 是当前试听的一段，editingSeg 是正在改语气的段。
+  let batchResults = [];
+  let batchTotal = 0;
+  let activeSeg = -1;
+  let editingSeg = -1;
+  let segBusy = -1;
+  // 分段语气编辑失败时保留输入，避免用户重填。
+  let segToneDraft = null;
 
   function providerLabel(p) { return p === 'fish' ? 'FishAudio' : 'MiMo'; }
 
@@ -681,7 +690,294 @@
 
 
   // ================= 合成 =================
+  // 结果卡片：单条生成直接显示；批量生成时上方保留播放器，下方列出本批每一段。
+  function paintResult(res, autoplay) {
+    if (!res || !res.render) return;
+    const player = $('#synthPlayer');
+    if (player) {
+      player.src = res.url;
+      if (autoplay) player.play().catch(function () {});
+    }
+    const seg = segmentLabel(res.segIndex, res.segTotal);
+    const vname = res.render.voiceName || '';
+    const model = res.render.model || '';
+    const enh = res.enhance || {};
+    const tradOn = enh.notes === 'traditional' && res.finalText;
+    const tradBox = $('#tradFinal');
+    if (tradBox) {
+      if (tradOn) {
+        tradBox.classList.remove('hidden');
+        $('#tradFinalBody').textContent = res.finalText;
+      } else {
+        tradBox.classList.add('hidden');
+      }
+    }
+    const enhTag = (enh.applied
+      ? ' · <span class="tag tag-ai">AI情感标签</span>'
+      : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
+      (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
+      (res.tone && enh.applied ? ' · <span class="tag tag-ai" title="这一句按你填的语气由 AI 改写">逐句语气</span>' : '') +
+      (res.cached ? ' · <span class="tag">缓存复用</span>' : '') +
+      (res.forced ? ' · <span class="tag" title="已跳过缓存重新生成">新生成</span>' : '') +
+      (res.fallbackFrom === 'fish' ? ' · <span class="tag tag-off" title="FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成">已切换 MiMo</span>' : '');
+    $('#synthMeta').innerHTML =
+      (seg ? '<span class="tag tag-accent">' + esc(seg) + '</span> · ' : '') +
+      '<span style="color:var(--text)">' + esc(vname) + '</span>' +
+      (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
+      ' · ' + dur(res.duration) + ' · ' + bytes(res.size) +
+      ' · <span class="mono">' + window.UI.ms(res.ms) + '</span>' + enhTag;
+    const dlRender = Object.assign({}, res.render, {
+      segmentIndex: res.segIndex, segmentTotal: res.segTotal
+    });
+    $('#btnDlOne').href = res.url + '?download=1';
+    $('#btnDlOne').setAttribute('download', renderDownloadName(dlRender));
+    $('#btnDlOne').title = seg ? '下载' + seg : '下载 WAV';
+  }
+
+  function segToneEditor(res, i) {
+    const seg = segmentLabel(res.segIndex, res.segTotal);
+    const value = segToneDraft && segToneDraft.i === i
+      ? segToneDraft.value
+      : (res.tone || '');
+    return '<div class="seg-edit" data-i="' + i + '">' +
+      '<div class="seg-edit-head">' +
+        '<span class="seg-edit-title">' + esc(seg) + ' 的语气</span>' +
+        '<span class="seg-ai" title="填了语气会调用 AI，并把提示词一起发给它">AI</span>' +
+      '</div>' +
+      '<div class="seg-edit-row">' +
+        '<input class="tone-input seg-tone-input" type="text" maxlength="200" spellcheck="false" ' +
+          'data-i="' + i + '" aria-label="' + esc(seg) + '的语气提示词" ' +
+          'placeholder="例如：压低声音，像在耳边说话" value="' + esc(value) + '">' +
+        '<button class="btn btn-primary btn-xs" type="button" data-act="savetone" data-i="' + i + '">保存并重生成</button>' +
+        '<button class="btn btn-ghost btn-xs" type="button" data-act="canceltone" data-i="' + i + '">取消</button>' +
+      '</div>' +
+      '<div class="seg-edit-note">只重生成这一段，其余分段不动；留空不加语气。</div>' +
+    '</div>';
+  }
+
+  function renderBatchResults(items, total) {
+    batchResults = items || [];
+    batchTotal = Number(total) || (batchResults[0] && batchResults[0].segTotal) || batchResults.length;
+    const box = $('#synthSegments');
+    const flag = $('#synthResultFlag');
+    if (!box) return;
+    if (!batchResults.length) {
+      batchTotal = 0;
+      activeSeg = -1;
+      editingSeg = -1;
+      segToneDraft = null;
+      box.classList.add('hidden');
+      if (flag) flag.textContent = '生成结果';
+      return;
+    }
+    if (editingSeg >= batchResults.length) editingSeg = -1;
+    box.classList.remove('hidden');
+    if (flag) flag.textContent = '分段结果';
+    const summary = $('#segSummary');
+    if (summary) {
+      const toned = batchResults.filter(function (r) { return !!(r.tone || '').trim(); }).length;
+      summary.textContent = (batchResults.length < batchTotal
+        ? '成功 ' + batchResults.length + ' / ' + batchTotal + ' 段'
+        : batchTotal + ' 段') + (toned ? ' · ' + toned + ' 句语气' : '');
+    }
+    $('#segList').innerHTML = batchResults.map(function (res, i) {
+      const enh = res.enhance || {};
+      const seg = segmentLabel(res.segIndex, res.segTotal);
+      const dlRender = Object.assign({}, res.render, {
+        segmentIndex: res.segIndex, segmentTotal: res.segTotal
+      });
+      const busy = segBusy === i;
+      const locked = segBusy >= 0;
+      const toneBtn = res.aiCapable !== false
+        ? '<button class="iconbtn seg-act" type="button" data-act="edittone" data-i="' + i + '"' +
+            ' title="调整这一段的语气（只重生成这一段）" aria-label="调整' + esc(seg) + '的语气"' +
+            (locked ? ' disabled' : '') + '>' + icon('edit', 11) + '</button>'
+        : '';
+      const row = '<div class="seg-item' + (activeSeg === i ? ' on' : '') + (busy ? ' busy' : '') +
+          '" data-i="' + i + '"' + (activeSeg === i ? ' aria-current="true"' : '') +
+          (busy ? ' aria-busy="true"' : '') + '>' +
+        '<span class="seg-no">' + String(res.segIndex || i + 1).padStart(2, '0') + '</span>' +
+        '<button class="seg-main" type="button" data-act="playseg" data-i="' + i + '"' +
+          ' aria-label="试听' + esc(seg) + '" title="' + esc(res.segText || '') + '">' +
+          '<span class="seg-play" aria-hidden="true">' + icon('play', 10) + '</span>' +
+          '<span class="seg-text">' + esc(res.segText || res.render.text || '') + '</span>' +
+        '</button>' +
+        (enh.applied ? '<span class="seg-ai" title="这一段使用了 AI 情感标签">AI</span>' : '') +
+        '<span class="seg-meta' + (busy ? ' seg-meta-busy' : '') + '">' +
+          (busy ? '重新生成中…' : dur(res.duration)) + '</span>' +
+        '<span class="seg-ops">' + toneBtn +
+          '<button class="iconbtn seg-act" type="button" data-act="regenseg" data-i="' + i + '"' +
+            ' title="强制重新生成这一段（跳过缓存）" aria-label="强制重新生成' + esc(seg) + '"' +
+            (locked ? ' disabled' : '') + '>' + icon('refresh', 11) + '</button>' +
+        '</span>' +
+        '<a class="iconbtn seg-dl" href="' + esc(res.url) + '?download=1" download="' +
+          esc(renderDownloadName(dlRender)) + '" title="下载' + esc(seg) + '">' +
+          icon('download', 12) + '</a>' +
+        '</div>';
+      return '<div class="seg-block">' + row + (editingSeg === i ? segToneEditor(res, i) : '') + '</div>';
+    }).join('');
+  }
+
+  function selectBatchResult(i, autoplay) {
+    const res = batchResults[i];
+    if (!res) return;
+    activeSeg = i;
+    paintResult(res, autoplay);
+    $$('#segList .seg-item').forEach(function (row) {
+      const on = Number(row.getAttribute('data-i')) === i;
+      row.classList.toggle('on', on);
+      if (on) row.setAttribute('aria-current', 'true');
+      else row.removeAttribute('aria-current');
+    });
+  }
+
+  function openSegTone(i) {
+    if (!batchResults[i] || segBusy >= 0) return;
+    if (batchResults[i].aiCapable === false) {
+      toast('这一段的音色不支持 AI 语气改写', 'err');
+      return;
+    }
+    if (editingSeg === i) {
+      editingSeg = -1;
+      segToneDraft = null;
+      renderBatchResults(batchResults, batchTotal);
+      const btn = $('#segList .seg-item[data-i="' + i + '"] [data-act="edittone"]');
+      if (btn) btn.focus();
+      return;
+    }
+    editingSeg = i;
+    segToneDraft = null;
+    renderBatchResults(batchResults, batchTotal);
+    const input = $('#segList .seg-edit[data-i="' + i + '"] .seg-tone-input');
+    if (input) { input.focus(); input.select(); }
+  }
+
+  function cancelSegTone(i) {
+    if (editingSeg !== i) return;
+    editingSeg = -1;
+    segToneDraft = null;
+    renderBatchResults(batchResults, batchTotal);
+    const btn = $('#segList .seg-item[data-i="' + i + '"] [data-act="edittone"]');
+    if (btn) btn.focus();
+  }
+
+  function syncToneFromSegment(segIndex, text, tone) {
+    const row = (state.toneRows || [])[Number(segIndex) - 1];
+    if (!row || row.text !== text) return;
+    row.tone = tone;
+    if (toneSheetVisible()) renderToneSheet();
+  }
+
+  async function regenerateSegment(i, tone, action) {
+    const old = batchResults[i];
+    if (!old || segBusy >= 0) return;
+    if (!old.req) { toast('这一段的生成参数已丢失，请重新生成整批', 'err'); return; }
+    const seg = segmentLabel(old.segIndex, old.segTotal);
+    const fromToneEdit = action === 'tone';
+    if (fromToneEdit && old.aiCapable === false) {
+      toast('这一段的音色不支持 AI 语气改写', 'err');
+      return;
+    }
+    if (!fromToneEdit) segToneDraft = null;
+    segBusy = i;
+    editingSeg = -1;
+    const btn = $('#btnSynth');
+    btn.disabled = true;
+    const status = $('#synthStatus');
+    status.innerHTML = '<span class="spinner"></span> ' +
+      esc(fromToneEdit ? '按新语气重新生成 ' + seg + '…' : '强制重新生成 ' + seg + '…');
+    renderBatchResults(batchResults, batchTotal);
+
+    const buildReq = function (base) {
+      const req = Object.assign({}, base, {
+        text: old.segText,
+        segmentIndex: old.segIndex,
+        segmentTotal: old.segTotal,
+        force: true
+      });
+      if (tone) req.tone = tone; else delete req.tone;
+      return req;
+    };
+    let next = null, fellBack = false, err = null;
+    try {
+      let req = buildReq(old.req);
+      try {
+        next = await api.post('/api/tts/synthesize', req);
+      } catch (firstErr) {
+        if (!old.mimoFallback) throw firstErr;
+        req = buildReq(old.mimoFallback);
+        try {
+          next = await api.post('/api/tts/synthesize', req);
+          fellBack = true;
+        } catch (secondErr) {
+          throw new Error(firstErr.message + '；改用 MiMo 也失败：' + secondErr.message);
+        }
+      }
+    } catch (e) {
+      err = e;
+    }
+
+    segBusy = -1;
+    btn.disabled = false;
+    if (err) {
+      status.innerHTML = '<span style="color:var(--red)">' +
+        esc(seg) + ' 重新生成失败：' + esc(err.message) + '</span>';
+      toast(err.message, 'err');
+      if (fromToneEdit) {
+        // 失败时把刚才输入的语气留在编辑框里，改一下参数就能直接重试。
+        segToneDraft = { i: i, value: tone };
+        editingSeg = i;
+      }
+      renderBatchResults(batchResults, batchTotal);
+      if (fromToneEdit) {
+        const input = $('#segList .seg-edit[data-i="' + i + '"] .seg-tone-input');
+        if (input) { input.focus(); input.select(); }
+      }
+      return;
+    }
+
+    next.tone = tone;
+    next.forced = true;
+    next.segIndex = old.segIndex;
+    next.segTotal = old.segTotal;
+    next.segText = old.segText;
+    next.aiCapable = old.aiCapable;
+    const stored = Object.assign({}, fellBack ? old.mimoFallback : old.req, {
+      text: old.segText, segmentIndex: old.segIndex, segmentTotal: old.segTotal
+    });
+    delete stored.force;
+    delete stored.tone;
+    next.req = stored;
+    next.mimoFallback = fellBack ? null : old.mimoFallback;
+    if (fellBack) {
+      next.fallbackFrom = 'fish';
+      toast('FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成', 'ok');
+    } else if (old.fallbackFrom) {
+      next.fallbackFrom = old.fallbackFrom;
+    }
+    batchResults[i] = next;
+    segToneDraft = null;
+    syncToneFromSegment(old.segIndex, old.segText, tone);
+    activeSeg = i;
+    renderBatchResults(batchResults, batchTotal);
+    selectBatchResult(i, true);
+    status.textContent = seg + ' 已重新生成' + (fellBack ? '（已切换 MiMo）' : '');
+    toast(seg + ' 已重新生成', 'ok');
+    await loadRenders();
+  }
+
+  async function saveSegTone(i, raw) {
+    if (segBusy >= 0 || !batchResults[i]) return;
+    await regenerateSegment(i, String(raw || '').trim(), 'tone');
+  }
+
+  async function forceRegenerateSegment(i) {
+    if (segBusy >= 0 || !batchResults[i]) return;
+    await regenerateSegment(i, batchResults[i].tone || '', 'force');
+  }
+
   async function synthesize() {
+    if (segBusy >= 0) { toast('正在重新生成分段，请稍候', 'err'); return; }
     const text = $('#ttsText').value.trim();
     if (!text) { toast('请输入要合成的文本', 'err'); return; }
     const max = state.cfg.maxChars || 2000;
@@ -738,17 +1034,27 @@
     btn.disabled = true;
     const status = $('#synthStatus');
     let okCount = 0, failCount = 0, cacheCount = 0, last = null;
+    // 逐段改语气是否可用，按生成这一批时的音色判断；之后再换音色也不影响已有分段。
+    const batchToneUsable = enhanceUsable();
+    batchResults = [];
+    batchTotal = 0;
+    activeSeg = -1;
+    editingSeg = -1;
+    segToneDraft = null;
 
     // FishAudio 自定义音色（克隆）在免费 Key / 旧 Key 下常因额度或模型归属失败。
     // 本地音色样本两个供应商通用，失败时自动用 MiMo 克隆兜底，结果里会标明。
     const mimoCfg = (state.cfg && state.cfg.providers && state.cfg.providers.mimo) || {};
     const canMimoFallback = isFish && sel.kind === 'clone' && mimoCfg.enabled && mimoCfg.hasKey;
     let preferMimoFallback = false;
-    const postMimoFallback = function (base) {
-      return api.post('/api/tts/synthesize', Object.assign({}, base, {
+    const mimoFallbackPayload = function (base) {
+      return Object.assign({}, base, {
         provider: 'mimo', mode: 'clone', voiceId: sel.voiceId,
         model: '', style: state.style || '', speed: 0, traditional: false
-      }));
+      });
+    };
+    const postMimoFallback = function (base) {
+      return api.post('/api/tts/synthesize', mimoFallbackPayload(base));
     };
 
     for (let i = 0; i < lines.length; i++) {
@@ -759,6 +1065,10 @@
         const tone = batch && enhanceUsable() ? toneForLine(i) : '';
         const base = Object.assign({}, payloadBase, { text: lines[i] });
         if (tone) base.tone = tone;
+        if (batch) {
+          base.segmentIndex = i + 1;
+          base.segmentTotal = lines.length;
+        }
         let res, fellBack = false;
         if (preferMimoFallback) {
           res = await postMimoFallback(base);
@@ -783,6 +1093,25 @@
         last = res;
         last.tone = tone;
         last.forced = !!payloadBase.force;
+        last.segIndex = i + 1;
+        last.segTotal = lines.length;
+        last.segText = lines[i];
+        last.aiCapable = batchToneUsable;
+        // 保存这一段的完整请求条件，供行内「改语气 / 强制重生成」复用。
+        // force / tone 每次重生成时单独决定，不固化进基础参数。
+        const storeReq = fellBack ? mimoFallbackPayload(base) : Object.assign({}, base);
+        delete storeReq.force;
+        delete storeReq.tone;
+        last.req = storeReq;
+        if (!fellBack && canMimoFallback) {
+          const fb = mimoFallbackPayload(base);
+          delete fb.force;
+          delete fb.tone;
+          last.mimoFallback = fb;
+        } else {
+          last.mimoFallback = null;
+        }
+        batchResults.push(last);
         if (fellBack) last.fallbackFrom = 'fish';
       } catch (e) {
         failCount++;
@@ -793,35 +1122,14 @@
 
     if (last) {
       $('#synthResult').classList.remove('hidden');
-      $('#synthPlayer').src = last.url;
-      $('#synthPlayer').play().catch(function () {});
-      const vname = last.render.voiceName || '';
-      const model = last.render.model || '';
-      const enh = last.enhance || {};
-      const tradOn = enh.notes === 'traditional' && last.finalText;
-      const tradBox = $('#tradFinal');
-      if (tradBox) {
-        if (tradOn) {
-          tradBox.classList.remove('hidden');
-          $('#tradFinalBody').textContent = last.finalText;
-        } else {
-          tradBox.classList.add('hidden');
-        }
+      if (batch) {
+        // 批量结果全部列出，默认从第一段开始试听；点任意一段切换播放器。
+        renderBatchResults(batchResults, lines.length);
+        selectBatchResult(0, true);
+      } else {
+        renderBatchResults([], 0);
+        paintResult(last, true);
       }
-      const enhTag = (enh.applied
-        ? ' · <span class="tag tag-ai">AI情感标签</span>'
-        : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
-        (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
-        (last.tone && enh.applied ? ' · <span class="tag tag-ai" title="这一句按你填的语气由 AI 改写">逐句语气</span>' : '') +
-        (last.cached ? ' · <span class="tag">缓存复用</span>' : '') +
-        (last.forced ? ' · <span class="tag" title="已跳过缓存重新生成">新生成</span>' : '') +
-        (last.fallbackFrom === 'fish' ? ' · <span class="tag tag-off" title="FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成">已切换 MiMo</span>' : '');
-      $('#synthMeta').innerHTML = '<span style="color:var(--text)">' + esc(vname) + '</span>' +
-        (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
-        ' · ' + dur(last.duration) + ' · ' + bytes(last.size) +
-        ' · <span class="mono">' + window.UI.ms(last.ms) + '</span>' + enhTag;
-      $('#btnDlOne').href = last.url + '?download=1';
-      $('#btnDlOne').setAttribute('download', renderDownloadName(last.render));
     }
 
     if (lines.length > 1) {
@@ -1067,10 +1375,22 @@
     return String(s || '').replace(/[\\/:*?"<>|\r\n]+/g, '-').replace(/^[.\s-]+|[.\s-]+$/g, '').slice(0, 80);
   }
 
-  // 合成记录的名称：音色 + 模型；正文只作为下方摘要，不塞进文件名。
+  function segmentLabel(idx, total) {
+    idx = Number(idx) || 0;
+    total = Number(total) || 0;
+    return idx > 0 && total > 1 ? '分段(' + idx + '/' + total + ')' : '';
+  }
+
+  // 合成记录的名称：分段位置 + 音色 + 模型；正文只作为下方摘要，不塞进文件名。
   function renderDownloadName(r) {
     r = r || {};
-    const parts = [r.voiceName, r.model].filter(function (x) { return x && String(x).trim(); });
+    const parts = [];
+    if (r.segmentIndex > 0 && r.segmentTotal > 1) {
+      parts.push('分段' + r.segmentIndex + '-' + r.segmentTotal);
+    }
+    [r.voiceName, r.model].forEach(function (x) {
+      if (x && String(x).trim()) parts.push(x);
+    });
     const d = r.createdAt ? new Date(r.createdAt) : null;
     if (d && !isNaN(d.getTime())) {
       const p = function (n) { return String(n).padStart(2, '0'); };
@@ -1091,13 +1411,15 @@
       box.innerHTML = state.renders.map(function (r) {
         const sel = state.selRenders.has(r.id) ? ' sel' : '';
         const title = r.voiceName || '未命名音色';
+        const seg = segmentLabel(r.segmentIndex, r.segmentTotal);
         return '<div class="render-item' + sel + '" data-id="' + r.id + '">' +
           '<input type="checkbox" class="rsel" data-id="' + r.id + '"' + (sel ? ' checked' : '') +
           ' style="accent-color:var(--accent)">' +
           '<div class="render-main">' +
-          '<div class="render-title" title="' + esc(title + (r.model ? ' · ' + r.model : '')) + '">' +
+          '<div class="render-title" title="' + esc((seg ? seg + ' · ' : '') + title + (r.model ? ' · ' + r.model : '')) + '">' +
+          (seg ? '<span class="tag tag-accent">' + esc(seg) + '</span>' : '') +
           '<span class="txt-nowrap">' + esc(title) + '</span>' +
-          (r.model ? '<span class="tag">' + esc(r.model) + '</span>' : '') +
+          (r.model ? '<span class="tag tag-model">' + esc(r.model) + '</span>' : '') +
           (r.enhance ? '<span class="tag tag-ai">AI情感标签</span>' : '') +
           (r.traditional ? '<span class="tag tag-lang-nan">台语化朗读</span>' : '') + '</div>' +
           '<div class="render-text" title="' + esc(r.text || '') + '">' + esc(r.text || '') + '</div>' +
@@ -1814,6 +2136,40 @@
         renderToneSheet();
         const first = $('#toneRows').querySelector('.tone-input');
         if (first) first.focus();
+      });
+    }
+    // 批量生成结果：点任意一段切换试听；行内改语气或强制重生成。
+    const segList = $('#segList');
+    if (segList) {
+      segList.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-act]');
+        if (!b || b.disabled) return;
+        const i = Number(b.getAttribute('data-i'));
+        const act = b.getAttribute('data-act');
+        if (act === 'playseg') {
+          selectBatchResult(i, true);
+        } else if (act === 'edittone') {
+          openSegTone(i);
+        } else if (act === 'canceltone') {
+          cancelSegTone(i);
+        } else if (act === 'regenseg') {
+          forceRegenerateSegment(i);
+        } else if (act === 'savetone') {
+          const input = segList.querySelector('.seg-edit[data-i="' + i + '"] .seg-tone-input');
+          saveSegTone(i, input ? input.value : '');
+        }
+      });
+      segList.addEventListener('keydown', function (e) {
+        const input = e.target.closest('.seg-tone-input');
+        if (!input) return;
+        const i = Number(input.getAttribute('data-i'));
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveSegTone(i, input.value);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelSegTone(i);
+        }
       });
     }
     $('#enhanceMode').addEventListener('change', function (e) {

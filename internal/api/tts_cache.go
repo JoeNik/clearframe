@@ -36,6 +36,8 @@ type synthCacheConditions struct {
 	TraditionalFP string  `json:"traditionalFp,omitempty"`
 	Enhance       bool    `json:"enhance,omitempty"`
 	EnhanceFP     string  `json:"enhanceFp,omitempty"`
+	SegmentIndex  int     `json:"segmentIndex,omitempty"`
+	SegmentTotal  int     `json:"segmentTotal,omitempty"`
 }
 
 // enhanceCacheState 判断本次请求是否真的会使用 AI 情感标签，并给出
@@ -98,6 +100,12 @@ func synthCacheKey(cfg store.TTSConfig, provider string, body synthBody,
 		// AI 不生效时语气提示词不会改变音频，不必让它参与缓存身份。
 		tone = ""
 	}
+	segIndex, segTotal := body.SegmentIndex, body.SegmentTotal
+	if segTotal < 2 || segIndex < 1 || segIndex > segTotal {
+		segIndex, segTotal = 0, 0
+	}
+	// 批量分段位置也作为缓存身份：同一句话换到另一段时，
+	// 记录里的「分段(2/3)」标签不能沿用上一段的缓存。
 	model := ""
 	baseURL := ""
 	style := strings.TrimSpace(body.Style)
@@ -155,6 +163,8 @@ func synthCacheKey(cfg store.TTSConfig, provider string, body synthBody,
 		TraditionalFP: traditionalFP,
 		Enhance:       enhanceActive,
 		EnhanceFP:     enhanceFP,
+		SegmentIndex:  segIndex,
+		SegmentTotal:  segTotal,
 	}
 	raw, _ := json.Marshal(cond)
 	sum := sha256.Sum256(raw)

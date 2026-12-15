@@ -733,6 +733,19 @@ type synthBody struct {
 	// Force 为 true 时跳过缓存查询，强制重新调用上游生成；
 	// 新结果仍写入同一缓存键，后续相同条件会复用这次的结果。
 	Force bool `json:"force,omitempty"`
+	// SegmentIndex / SegmentTotal 是批量模式下这一句在原文里的位置（1 起）。
+	// 会写入记录并参与批量缓存键，避免同一句话换段后把「分段(2/3)」标签串掉。
+	SegmentIndex int `json:"segmentIndex,omitempty"`
+	SegmentTotal int `json:"segmentTotal,omitempty"`
+}
+
+// normalizeSegment 清洗批量分段位置。只有 1..total 且 total>=2 时才保留；
+// 客户端漏传或传错时按单独生成处理，不影响音频本身。
+func normalizeSegment(index, total int) (int, int) {
+	if total < 2 || index < 1 || index > total {
+		return 0, 0
+	}
+	return index, total
 }
 
 // handleSynthesize 合成语音并落库（按 provider 分流 MiMo / FishAudio）
@@ -780,6 +793,7 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "tone_too_long", "语气提示词不能超过 200 字")
 		return
 	}
+	body.SegmentIndex, body.SegmentTotal = normalizeSegment(body.SegmentIndex, body.SegmentTotal)
 	wantEnhance := body.Enhance == nil || *body.Enhance || tone != ""
 	enhanceActive, enhanceFP := s.enhanceCacheState(r, cfg, provider,
 		synthEnhanceMode(provider, body), wantEnhance)
@@ -930,7 +944,8 @@ func (s *Server) synthesizeMimo(w http.ResponseWriter, r *http.Request, owner st
 		return
 	}
 	s.finishSynthesis(w, owner, req.VoiceID, voiceName, mimoModelFor(cfg, req.Mode),
-		body.Text, req.Style, audio, start, enhanceMeta, cacheKey)
+		body.Text, req.Style, audio, start, enhanceMeta, cacheKey,
+		body.SegmentIndex, body.SegmentTotal)
 }
 
 // synthesizeFish FishAudio 声音合成（预置音色 / 克隆音色）
@@ -1024,7 +1039,8 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 		writeTTSUpstreamErr(w, err)
 		return
 	}
-	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start, enhanceMeta, cacheKey)
+	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start,
+		enhanceMeta, cacheKey, body.SegmentIndex, body.SegmentTotal)
 }
 
 // mimoModelFor 返回本次 MiMo 合成实际使用的模型（与 tts.Client 的兜底保持一致）。
@@ -1056,15 +1072,17 @@ func (s *Server) createFishVoice(fc *tts.FishClient, name string, sample []byte)
 
 func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID int64,
 	voiceName, model, text, style string, audio []byte, start time.Time,
-	enhanceMeta ttsEnhanceMeta, cacheKey string) {
+	enhanceMeta ttsEnhanceMeta, cacheKey string, segmentIndex, segmentTotal int) {
 	elapsed := time.Since(start).Milliseconds()
 	render, err := s.st.CreateRender(store.Render{
 		Owner: owner, VoiceID: voiceID, VoiceName: voiceName, Model: model,
 		Text: text, Style: style, Format: "wav",
-		DurationMs:  tts.WAVDurationMs(audio),
-		CacheKey:    cacheKey,
-		Enhance:     enhanceMeta.Applied,
-		Traditional: enhanceMeta.Notes == "traditional",
+		DurationMs:   tts.WAVDurationMs(audio),
+		CacheKey:     cacheKey,
+		Enhance:      enhanceMeta.Applied,
+		Traditional:  enhanceMeta.Notes == "traditional",
+		SegmentIndex: segmentIndex,
+		SegmentTotal: segmentTotal,
 	}, audio)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db", "保存合成结果失败")
@@ -1230,7 +1248,10 @@ func (s *Server) handleDownloadRenders(w http.ResponseWriter, r *http.Request) {
 // renderBaseName 合成记录的可读名称：音色 + 模型 + 生成时间。
 // 不把整段正文塞进文件名，避免合成记录与下载文件难以辨认。
 func renderBaseName(r store.Render) string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
+	if r.SegmentIndex > 0 && r.SegmentTotal > 1 {
+		parts = append(parts, fmt.Sprintf("分段%d-%d", r.SegmentIndex, r.SegmentTotal))
+	}
 	if v := strings.TrimSpace(r.VoiceName); v != "" {
 		parts = append(parts, v)
 	}

@@ -574,6 +574,14 @@ func (s *Store) ListLocalAssets(kind, query string, limit, offset int) ([]LocalA
 		}
 		for _, r := range rs {
 			name := strings.TrimSpace(r.VoiceName)
+			if r.SegmentIndex > 0 && r.SegmentTotal > 1 {
+				seg := fmt.Sprintf("分段(%d/%d)", r.SegmentIndex, r.SegmentTotal)
+				if name != "" {
+					name = seg + " · " + name
+				} else {
+					name = seg
+				}
+			}
 			if r.Model != "" {
 				if name != "" {
 					name += " · "

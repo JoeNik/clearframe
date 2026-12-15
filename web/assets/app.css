@@ -2257,6 +2257,95 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
 .result-meta { color: var(--text-2); }
 .result-card audio { width: 100%; height: 36px; }
 
+/* 批量分段结果：共享播放器下方列出一张可点播的分轨单 */
+.result-segments {
+  display: flex; flex-direction: column; gap: 7px;
+  padding-top: 9px; border-top: 1px dashed var(--line-2);
+}
+.result-seg-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--text-3);
+}
+.result-seg-head .sp { flex: 1; }
+.seg-summary { font-family: var(--mono); font-size: 10.5px; color: var(--text-2); }
+.seg-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 258px; overflow: auto; overscroll-behavior: contain;
+}
+.seg-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px 5px 6px;
+  border: 1px solid transparent; border-left: 2px solid var(--line-2);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  transition: border-color var(--t), background var(--t);
+}
+.seg-item:hover { border-color: var(--line-2); }
+.seg-item.on {
+  border-color: var(--accent-line); border-left-color: var(--accent);
+  background: var(--bg-2);
+}
+.seg-no {
+  width: 18px; flex: none; font-family: var(--mono);
+  font-size: 9.5px; color: var(--text-3);
+}
+.seg-item.on .seg-no { color: var(--accent); }
+.seg-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px;
+  padding: 0; border: 0; background: none; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.seg-main:focus-visible {
+  outline: 2px solid var(--accent-line); outline-offset: 3px; border-radius: 4px;
+}
+.seg-play { display: inline-flex; flex: none; color: var(--text-3); }
+.seg-item.on .seg-play { color: var(--accent); }
+.seg-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; line-height: 1.5;
+}
+.seg-meta { flex: none; font-family: var(--mono); font-size: 9.5px; color: var(--text-3); }
+.seg-ai {
+  flex: none; padding: 1px 4px; border-radius: 3px;
+  font-family: var(--mono); font-size: 9px; color: var(--violet);
+  background: rgba(101, 71, 192, .08);
+}
+.seg-dl { flex: none; }
+
+/* 逐段操作：分轨行内直接改语气 / 强制重生成，语气编辑沿用语气单的紫色左轨 */
+.seg-block { display: flex; flex-direction: column; gap: 4px; }
+.seg-ops { flex: none; display: inline-flex; align-items: center; gap: 1px; }
+.seg-act {
+  width: 24px; height: 24px;
+  border-color: transparent; color: var(--text-3);
+}
+.seg-act:hover:not(:disabled) { color: var(--text); border-color: var(--line-2); background: rgba(12, 20, 15, .05); }
+.seg-act:disabled { opacity: .28; cursor: default; }
+.seg-item.busy { border-left-color: var(--violet); }
+.seg-item.busy .seg-no { color: var(--violet); }
+.seg-meta-busy { font-family: var(--sans); font-size: 10px; color: var(--violet); }
+.seg-edit {
+  margin: 0 0 2px 26px; padding: 8px 10px 9px;
+  border: 1px solid rgba(101, 71, 192, .18);
+  border-left: 2px solid var(--violet);
+  border-radius: 2px 7px 7px 2px;
+  background: linear-gradient(180deg, rgba(101, 71, 192, .045), rgba(101, 71, 192, .012));
+  animation: segDrawer .16s var(--ease);
+}
+@keyframes segDrawer {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+.seg-edit-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.seg-edit-title { font-size: 11.5px; font-weight: 650; color: var(--violet); }
+.seg-edit-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.seg-tone-input { flex: 1 1 180px; width: auto; min-width: 0; height: 30px; }
+.seg-edit-row .btn { flex: none; }
+.seg-edit-note { margin-top: 6px; font-size: 10.5px; line-height: 1.6; color: var(--text-3); }
+@media (prefers-reduced-motion: reduce) {
+  .seg-edit { animation: none; }
+}
+
 /* 转繁体朗读文本回显：合成结果下方可核对的繁体原文 */
 .trad-final {
   border: 1px dashed var(--line); border-radius: 8px;
@@ -2617,6 +2706,20 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
   .tone-no { width: 19px; }
   .tone-input { height: 32px; }
   .tone-rows { max-height: 320px; }
+  .result-seg-head .field-hint { display: none; }
+  .seg-list { max-height: 320px; }
+  .seg-item { gap: 6px; padding-right: 6px; }
+  .seg-meta { font-size: 9px; }
+  /* 小屏把时长让给原文，当前段的时长仍显示在上方播放器 */
+  .seg-meta:not(.seg-meta-busy) { display: none; }
+  .seg-act { width: 28px; height: 28px; }
+  .seg-item.busy .seg-ai { display: none; }
+  .seg-edit { margin-left: 0; padding: 9px 10px; }
+  .seg-edit-row .seg-tone-input { flex: 1 1 100%; }
+  .seg-edit-row .btn { flex: 1 1 auto; }
+  .seg-edit-note { margin-top: 5px; }
+  /* 手机端优先露出分段标签和音色名称，模型看下载文件名或详情提示 */
+  .render-title .tag-model { display: none; }
   .library-summary { padding: 12px 14px; flex-wrap: wrap; }
   .library-sub { display: none; }
   .library-body { padding: 12px 14px 16px; }
