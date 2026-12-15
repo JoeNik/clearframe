@@ -727,6 +727,12 @@ type synthBody struct {
 	Speed float64 `json:"speed,omitempty"`
 	// 前端可选择关闭本次 AI 标签增强；不传时按后台配置默认开启。
 	Enhance *bool `json:"enhance,omitempty"`
+	// Tone 是这一句的额外语气要求（批量模式逐句填写）。非空时自动调用 AI，
+	// 并和正文一起交给 AI 生成情绪/停顿标签；同时参与缓存键。
+	Tone string `json:"tone,omitempty"`
+	// Force 为 true 时跳过缓存查询，强制重新调用上游生成；
+	// 新结果仍写入同一缓存键，后续相同条件会复用这次的结果。
+	Force bool `json:"force,omitempty"`
 }
 
 // handleSynthesize 合成语音并落库（按 provider 分流 MiMo / FishAudio）
@@ -769,7 +775,12 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wantEnhance := body.Enhance == nil || *body.Enhance
+	tone := strings.TrimSpace(body.Tone)
+	if len([]rune(tone)) > 200 {
+		writeErr(w, http.StatusBadRequest, "tone_too_long", "语气提示词不能超过 200 字")
+		return
+	}
+	wantEnhance := body.Enhance == nil || *body.Enhance || tone != ""
 	enhanceActive, enhanceFP := s.enhanceCacheState(r, cfg, provider,
 		synthEnhanceMode(provider, body), wantEnhance)
 	traditionalFP := ""
@@ -778,16 +789,21 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	}
 	cacheKey := synthCacheKey(cfg, provider, body, enhanceActive, enhanceFP, traditionalFP)
 	start := time.Now()
-	if cached, ok := s.st.FindCachedRender(owner, cacheKey, renderCacheCutoff(cfg.KeepRenderDay)); ok {
-		writeCachedSynthesis(w, cached, start)
-		return
+	if !body.Force {
+		if cached, ok := s.st.FindCachedRender(owner, cacheKey, renderCacheCutoff(cfg.KeepRenderDay)); ok {
+			writeCachedSynthesis(w, cached, start)
+			return
+		}
 	}
-	enhancedText, enhanceMeta := s.applyTTSEnhance(r, cfg, provider, synthEnhanceMode(provider, body), body.Text, wantEnhance)
+	enhancedText, enhanceMeta := s.applyTTSEnhance(r, cfg, provider, synthEnhanceMode(provider, body), body.Text, tone, wantEnhance)
 	body.Text = enhancedText
-	if enhanceActive && !enhanceMeta.Applied {
+	if !enhanceMeta.Applied && (enhanceActive || tone != "") {
 		// AI 标签请求失败时，落库音频其实没有标签。不能把它挂在「已增强」的
 		// 缓存键下，否则后续相同请求会一直复用无标签结果、不再重试 AI。
-		cacheKey = synthCacheKey(cfg, provider, body, false, "", traditionalFP)
+		// 语气提示词也一并移除：下一次带语气的请求必须重新尝试 AI。
+		fallbackBody := body
+		fallbackBody.Tone = ""
+		cacheKey = synthCacheKey(cfg, provider, fallbackBody, false, "", traditionalFP)
 	}
 	if provider == "fish" {
 		// 台语化只对 FishAudio 有意义：先 OpenCC 字形转台湾繁体，再用台语词典

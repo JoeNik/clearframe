@@ -110,8 +110,21 @@
               <input type="checkbox" id="enhanceMode" checked> AI 情感标签
             </label>
             <span class="field-hint hidden" id="enhanceHint"></span>
+            <label class="switchline" id="forceOpt" title="跳过缓存，重新调用音色模型；想再抽一次相似但不同的结果时使用">
+              <input type="checkbox" id="forceMode"> 强制重新生成
+            </label>
             <span class="sp"></span>
             <span class="field-hint" id="limitHint"></span>
+          </div>
+          <div class="tone-sheet hidden" id="toneSheet">
+            <div class="tone-head">
+              <span class="tone-title">逐句语气</span>
+              <span class="tone-summary" id="toneSummary"></span>
+              <span class="sp"></span>
+              <button class="btn btn-quiet btn-xs hidden" id="btnClearTones" type="button">清空语气</button>
+            </div>
+            <p class="tone-note">在某一句后面填上语气，这一句会自动调用 AI 改写，并带上你写的提示词；留空的句子照常合成。</p>
+            <div class="tone-rows" id="toneRows"></div>
           </div>
         </div>
 

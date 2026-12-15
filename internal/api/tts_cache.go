@@ -29,6 +29,7 @@ type synthCacheConditions struct {
 	Model         string  `json:"model"`
 	Text          string  `json:"text"`
 	Style         string  `json:"style,omitempty"`
+	Tone          string  `json:"tone,omitempty"`
 	Format        string  `json:"format"`
 	Speed         float64 `json:"speed,omitempty"`
 	Traditional   bool    `json:"traditional,omitempty"`
@@ -92,6 +93,11 @@ func synthCacheKey(cfg store.TTSConfig, provider string, body synthBody,
 		mode = tts.ModeClone
 	}
 	preset := strings.TrimSpace(body.Preset)
+	tone := strings.TrimSpace(body.Tone)
+	if !enhanceActive {
+		// AI 不生效时语气提示词不会改变音频，不必让它参与缓存身份。
+		tone = ""
+	}
 	model := ""
 	baseURL := ""
 	style := strings.TrimSpace(body.Style)
@@ -142,6 +148,7 @@ func synthCacheKey(cfg store.TTSConfig, provider string, body synthBody,
 		Model:         model,
 		Text:          strings.TrimSpace(body.Text),
 		Style:         style,
+		Tone:          tone,
 		Format:        format,
 		Speed:         speed,
 		Traditional:   body.Traditional,

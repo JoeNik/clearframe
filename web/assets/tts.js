@@ -20,6 +20,8 @@
     traditional: false,   // 合成前把简体文本转成繁体（闽南语音色更准）
     speed: 1,             // FishAudio 语速倍率（0.5–2.0），MiMo 不支持
     enhanceOn: true,      // AI 情感标签，默认开启；管理员未配置时自动隐藏
+    forceOn: false,       // 跳过缓存，强制重新调用上游生成
+    toneRows: [],         // 批量模式逐句语气：[{text, tone}]
     collapsed: loadCollapsedGroups()
   };
 
@@ -131,6 +133,7 @@
     if (!enhanceInfo()) {
       opt.classList.add('hidden');
       hint.classList.add('hidden');
+      renderToneSheet();
       return;
     }
     opt.classList.remove('hidden');
@@ -139,6 +142,85 @@
     input.disabled = !!reason;
     hint.textContent = reason || '自动加入情绪、停顿与语气标签';
     hint.classList.remove('hidden');
+    renderToneSheet();
+  }
+
+  // ================= 逐句语气 =================
+  // 批量模式下一行一句，可以为每一句单独写语气提示词。
+  // 填了语气的句子会自动调用 AI（即使上面的「AI 情感标签」没勾），
+  // 提示词随正文一起交给 AI；留空的句子保持原样。
+  function batchLines() {
+    const text = $('#ttsText').value.trim();
+    return text ? text.split(/\n+/).map(function (s) { return s.trim(); }).filter(Boolean) : [];
+  }
+
+  function toneSheetVisible() {
+    const batch = $('#batchMode');
+    return !!(batch && batch.checked && enhanceUsable() && batchLines().length > 0);
+  }
+
+  // 按句子内容保留已填的语气：改字、增删行时不至于把整张表清空。
+  function syncToneRows() {
+    const lines = batchLines();
+    const prev = state.toneRows || [];
+    const used = prev.map(function () { return false; });
+    state.toneRows = lines.map(function (text, i) {
+      let hit = -1;
+      for (let j = 0; j < prev.length; j++) {
+        if (!used[j] && prev[j].text === text) { hit = j; break; }
+      }
+      // 改过字、或在前方插入新行时按位置兜底：语气属于这一行的位置，
+      // 只要该位置没被更精确的文字匹配占用，就继续跟着这一行。
+      if (hit < 0 && prev[i] && !used[i]) hit = i;
+      if (hit >= 0) {
+        used[hit] = true;
+        return { text: text, tone: prev[hit].tone || '' };
+      }
+      return { text: text, tone: '' };
+    });
+  }
+
+  function toneCount() {
+    return (state.toneRows || []).filter(function (r) { return (r.tone || '').trim(); }).length;
+  }
+
+  function updateToneSummary() {
+    const summary = $('#toneSummary');
+    const clear = $('#btnClearTones');
+    if (!summary) return;
+    const n = toneCount();
+    summary.textContent = state.toneRows.length + ' 句' + (n ? ' · ' + n + ' 句带语气' : '');
+    if (clear) clear.classList.toggle('hidden', !n);
+  }
+
+  function renderToneSheet() {
+    const sheet = $('#toneSheet');
+    if (!sheet) return;
+    const show = toneSheetVisible();
+    sheet.classList.toggle('hidden', !show);
+    if (!show) return;
+    syncToneRows();
+    const rows = $('#toneRows');
+    rows.innerHTML = state.toneRows.map(function (row, i) {
+      const filled = !!row.tone.trim();
+      return '<div class="tone-row' + (filled ? ' filled' : '') + '" data-i="' + i + '">' +
+        '<span class="tone-no">' + String(i + 1).padStart(2, '0') + '</span>' +
+        '<div class="tone-row-body">' +
+          '<div class="tone-line">' + esc(row.text) + '</div>' +
+          '<div class="tone-edit">' +
+            '<input class="tone-input" type="text" maxlength="200" spellcheck="false" ' +
+              'placeholder="这一句怎么读？留空则按默认" value="' + esc(row.tone) + '">' +
+            '<span class="tone-ai" title="填了语气会自动调用 AI，并把提示词一起发给它">AI</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+    updateToneSummary();
+  }
+
+  function toneForLine(i) {
+    const row = state.toneRows && state.toneRows[i];
+    return row ? String(row.tone || '').trim() : '';
   }
 
   // ================= 录音 =================
@@ -611,15 +693,18 @@
       provider: state.provider,
       traditional: !!(isFish && state.traditional && traditionalUsable()),
       speed: isFish ? Number(state.speed) || 1 : 0,
-      enhance: !!(state.enhanceOn && enhanceUsable())
+      enhance: !!(state.enhanceOn && enhanceUsable()),
+      force: !!state.forceOn
     };
     const sel = state.voice;
     if (!sel) { toast('请先在第一步选择一个音色', 'err'); return; }
     if (isFish) {
+      // 模型是生成条件的一部分：预置音色也要带上下拉框里选中的模型，
+      // 否则服务端永远按默认模型解析，换模型后仍会命中旧缓存。
+      payloadBase.model = state.fishModel;
       if (sel.kind === 'clone') {
         payloadBase.mode = 'clone';
         payloadBase.voiceId = sel.voiceId;
-        payloadBase.model = state.fishModel;
       } else if (sel.kind === 'fish' || sel.kind === 'preset') {
         payloadBase.mode = 'preset';
         payloadBase.preset = sel.key;
@@ -642,8 +727,9 @@
     }
 
     const batch = $('#batchMode').checked;
-    let lines = batch ? text.split(/\n+/).map(function (s) { return s.trim(); }).filter(Boolean) : [text];
+    let lines = batch ? batchLines() : [text];
     if (batch && lines.length === 1) { toast('批量模式下请用换行分隔每句话', 'err'); return; }
+    if (batch) syncToneRows();
     for (const l of lines) {
       if (l.length > max) { toast('单行文本超出 ' + max + ' 字上限', 'err'); return; }
     }
@@ -670,7 +756,9 @@
       status.innerHTML = '<span class="spinner"></span> ' + esc(label) +
         esc(lines[i].slice(0, 20)) + (lines[i].length > 20 ? '…' : '');
       try {
+        const tone = batch && enhanceUsable() ? toneForLine(i) : '';
         const base = Object.assign({}, payloadBase, { text: lines[i] });
+        if (tone) base.tone = tone;
         let res, fellBack = false;
         if (preferMimoFallback) {
           res = await postMimoFallback(base);
@@ -693,6 +781,8 @@
         okCount++;
         if (res.cached) cacheCount++;
         last = res;
+        last.tone = tone;
+        last.forced = !!payloadBase.force;
         if (fellBack) last.fallbackFrom = 'fish';
       } catch (e) {
         failCount++;
@@ -722,7 +812,9 @@
         ? ' · <span class="tag tag-ai">AI情感标签</span>'
         : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
         (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
+        (last.tone && enh.applied ? ' · <span class="tag tag-ai" title="这一句按你填的语气由 AI 改写">逐句语气</span>' : '') +
         (last.cached ? ' · <span class="tag">缓存复用</span>' : '') +
+        (last.forced ? ' · <span class="tag" title="已跳过缓存重新生成">新生成</span>' : '') +
         (last.fallbackFrom === 'fish' ? ' · <span class="tag tag-off" title="FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成">已切换 MiMo</span>' : '');
       $('#synthMeta').innerHTML = '<span style="color:var(--text)">' + esc(vname) + '</span>' +
         (model ? ' · <span class="mono">' + esc(model) + '</span>' : '') +
@@ -1694,15 +1786,45 @@
       const el = $('#charCount');
       el.textContent = n + ' / ' + max;
       el.style.color = n > max ? 'var(--red)' : 'var(--text-3)';
+      renderToneSheet();
     });
     $('#batchMode').addEventListener('change', function (e) {
       $('#batchHint').textContent = e.target.checked
         ? '每一行单独生成一个音频，适合批量配音'
         : '长文本会自动按标点分段合成后拼接';
+      renderToneSheet();
     });
+    // 逐句语气：输入时只更新本行状态，不重绘，避免光标跳动。
+    const toneRowsEl = $('#toneRows');
+    if (toneRowsEl) {
+      toneRowsEl.addEventListener('input', function (e) {
+        const input = e.target.closest('.tone-input');
+        if (!input) return;
+        const rowEl = input.closest('.tone-row');
+        const i = Number(rowEl.getAttribute('data-i'));
+        if (state.toneRows[i]) state.toneRows[i].tone = input.value;
+        rowEl.classList.toggle('filled', !!input.value.trim());
+        updateToneSummary();
+      });
+    }
+    const btnClearTones = $('#btnClearTones');
+    if (btnClearTones) {
+      btnClearTones.addEventListener('click', function () {
+        (state.toneRows || []).forEach(function (r) { r.tone = ''; });
+        renderToneSheet();
+        const first = $('#toneRows').querySelector('.tone-input');
+        if (first) first.focus();
+      });
+    }
     $('#enhanceMode').addEventListener('change', function (e) {
       state.enhanceOn = !!e.target.checked;
     });
+    const forceMode = $('#forceMode');
+    if (forceMode) {
+      forceMode.addEventListener('change', function (e) {
+        state.forceOn = !!e.target.checked;
+      });
+    }
     const tradMode = $('#tradMode');
     if (tradMode) {
       tradMode.addEventListener('change', function (e) {

@@ -2184,6 +2184,61 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
   font-weight: 600;
 }
 .enhance-miss { color: var(--text-3); font-size: 11px; }
+
+/* 逐句语气：批量模式下的一张提示词单，左轨用 AI 紫色区分普通合成选项 */
+.tone-sheet {
+  margin-top: 2px;
+  padding: 12px 14px 10px;
+  border: 1px solid rgba(101, 71, 192, .16);
+  border-left: 3px solid var(--violet);
+  border-radius: 2px 10px 10px 2px;
+  background: linear-gradient(180deg, rgba(101, 71, 192, .045), rgba(101, 71, 192, .012));
+}
+.tone-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.tone-title { font-size: 12.5px; font-weight: 650; color: var(--violet); }
+.tone-summary { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); }
+.tone-head .sp { flex: 1; }
+.tone-note { margin: 4px 0 9px; font-size: 11.5px; line-height: 1.6; color: var(--text-3); }
+.tone-rows {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 264px; overflow: auto; overscroll-behavior: contain;
+}
+.tone-row {
+  display: flex; gap: 10px; padding: 7px 2px;
+  border-top: 1px dashed var(--line);
+}
+.tone-row:first-child { border-top: 0; }
+.tone-no {
+  width: 22px; flex: none; font-family: var(--mono); font-size: 10px;
+  line-height: 18px; color: var(--text-3);
+}
+.tone-row-body { flex: 1; min-width: 0; }
+.tone-line {
+  font-size: 12.5px; line-height: 1.6; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tone-edit { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.tone-input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 10px;
+  border: 1px solid var(--line-2); border-radius: 7px;
+  background: var(--bg-2); color: var(--text);
+  font-size: 12px; font-family: inherit;
+}
+.tone-input::placeholder { color: var(--text-3); }
+.tone-input:focus {
+  outline: none; border-color: var(--violet);
+  box-shadow: 0 0 0 3px rgba(101, 71, 192, .09);
+}
+.tone-ai {
+  flex: none; padding: 2px 5px; border: 1px solid var(--line-2); border-radius: 4px;
+  font-family: var(--mono); font-size: 9px; letter-spacing: .08em; color: var(--text-3);
+  transition: color .15s, border-color .15s, background .15s;
+}
+.tone-row.filled .tone-no { color: var(--violet); }
+.tone-row.filled .tone-ai {
+  color: var(--violet); border-color: rgba(101, 71, 192, .3);
+  background: rgba(101, 71, 192, .07);
+}
 .composer-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 2px; }
 .composer-status { font-size: 12.5px; color: var(--text-3); min-height: 18px; }
 .composer-key { font-size: 11.5px; color: var(--text-3); margin-left: auto; text-align: right; }
@@ -2557,6 +2612,11 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
   .studio-main-head { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
   .composer-actions { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
   .composer-key { margin-left: 0; text-align: left; }
+  .tone-sheet { padding: 11px 11px 9px; }
+  .tone-row { gap: 7px; }
+  .tone-no { width: 19px; }
+  .tone-input { height: 32px; }
+  .tone-rows { max-height: 320px; }
   .library-summary { padding: 12px 14px; flex-wrap: wrap; }
   .library-sub { display: none; }
   .library-body { padding: 12px 14px 16px; }

@@ -96,8 +96,9 @@ func validateEnhanceConfig(e store.TTSEnhanceConfig) error {
 }
 
 // applyTTSEnhance 在调用 TTS 之前尝试标签增强。任何失败都保留原文，
-// 不阻断合成；返回原因码给前台做轻量提示。
-func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider, mode, text string, want bool) (string, ttsEnhanceMeta) {
+// 不阻断合成；返回原因码给前台做轻量提示。tone 是这一句的额外语气要求，
+// 非空时会追加到 AI 提示词里，并在合成前与正文一起发送给 AI。
+func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider, mode, text, tone string, want bool) (string, ttsEnhanceMeta) {
 	var meta ttsEnhanceMeta
 	if !want {
 		return text, meta
@@ -122,6 +123,10 @@ func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider,
 	prompt := e.MimoPrompt
 	if provider == "fish" {
 		prompt = e.FishPrompt
+	}
+	if tone = strings.TrimSpace(tone); tone != "" {
+		prompt += "\n\n这一句的指定语气：" + tone +
+			"。改写时请用表演标签体现这个语气，但不要改变原意，也不要添加原文没有的内容。"
 	}
 	timeout := time.Duration(ai.TimeoutSec) * time.Second
 	if timeout <= 0 {

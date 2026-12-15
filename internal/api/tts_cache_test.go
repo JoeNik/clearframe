@@ -33,6 +33,32 @@ func TestSynthCacheKeyChangesWithConditions(t *testing.T) {
 	if synthCacheKey(cfg2, "mimo", body, false, "", "") == base {
 		t.Fatal("模型不同不应命中同一缓存")
 	}
+	styled := body
+	styled.Style = "用与参考音频相同的音色，轻声、温柔地说话。"
+	if synthCacheKey(cfg, "mimo", styled, false, "", "") == base {
+		t.Fatal("语气风格不同不应命中同一缓存")
+	}
+	toned := body
+	toned.Tone = "压低声音，像在耳边说话。"
+	if synthCacheKey(cfg, "mimo", toned, true, "enhance-fp", "") ==
+		synthCacheKey(cfg, "mimo", body, true, "enhance-fp", "") {
+		t.Fatal("逐句语气不同不应命中同一缓存")
+	}
+	if synthCacheKey(cfg, "mimo", toned, false, "", "") != base {
+		t.Fatal("AI 不生效时语气提示词不应改变缓存键")
+	}
+
+	cfg.Fish.Models = []string{"s3-pro-free", "s3-pro"}
+	cfg.Fish.DefaultModel = "s3-pro-free"
+	fishPreset := synthBody{
+		Mode: "preset", Preset: "fish:preset:0", Text: "你好", Format: "wav",
+		Model: "s3-pro-free",
+	}
+	fishModelA := synthCacheKey(cfg, "fish", fishPreset, false, "", "")
+	fishPreset.Model = "s3-pro"
+	if synthCacheKey(cfg, "fish", fishPreset, false, "", "") == fishModelA {
+		t.Fatal("FishAudio 预置音色换模型不应命中同一缓存")
+	}
 
 	fish := body
 	fish.Mode = "clone"
