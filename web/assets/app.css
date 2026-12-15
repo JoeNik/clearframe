@@ -816,24 +816,44 @@ table.tbl .opt { color: var(--text-3); font-size: 11px; }
 .meter i { display: block; height: 100%; width: 0; border-radius: 3px;
   background: linear-gradient(90deg, var(--green), var(--amber) 70%, var(--red)); transition: width 70ms linear; }
 
-.voice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.voice-list { display: flex; flex-direction: column; gap: 8px; }
 .voice-item {
-  position: relative;
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 13px 13px 11px;
+  display: flex; align-items: center; gap: 11px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--bg);
-  transition: all var(--t);
+  transition: border-color var(--t), background var(--t);
 }
 .voice-item:hover { border-color: var(--line-2); }
 .voice-item.sel { border-color: var(--accent-line); background: var(--accent-dim); }
-.voice-item .row1 { display: flex; align-items: center; gap: 8px; }
-.voice-item .nm { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.voice-item .meta { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); display: flex; gap: 8px; }
-.voice-item audio { width: 100%; height: 30px; }
-.voice-item .ops { display: flex; gap: 4px; opacity: 0; transition: opacity var(--t); }
-.voice-item:hover .ops { opacity: 1; }
+.voice-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.voice-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.voice-name {
+  min-width: 0; max-width: 100%; margin: 0; padding: 0;
+  border: 0; border-bottom: 1px dashed transparent; border-radius: 3px;
+  background: none; cursor: text;
+  font: inherit; font-size: 13px; font-weight: 550; color: var(--text);
+  text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: color var(--t), border-color var(--t);
+}
+.voice-name:hover { color: var(--accent); border-bottom-color: var(--line-3); }
+.voice-name:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.voice-meta {
+  display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap;
+  font-family: var(--mono); font-size: 10.5px; color: var(--text-3);
+}
+.voice-meta > span { white-space: nowrap; }
+.voice-langs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.voice-langs .tag { height: 17px; padding: 0 5px; font-size: 9.5px; border-radius: 4px; }
+.voice-item audio { width: 190px; height: 30px; flex: none; }
+.voice-item .ops { display: flex; gap: 4px; flex: none; opacity: 0; transition: opacity var(--t); }
+.voice-item:hover .ops, .voice-item:focus-within .ops { opacity: 1; }
+.voice-rename { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; }
+.voice-item .voice-name-input { flex: 1; min-width: 0; height: 30px; padding: 0 9px; font-size: 12.5px; }
+.voice-rename .iconbtn { width: 26px; height: 26px; }
+.voice-rename.saving { opacity: .65; }
 .iconbtn {
   width: 24px; height: 24px; border-radius: 5px; border: 1px solid var(--line);
   background: transparent; color: var(--text-3); cursor: pointer;
@@ -1264,7 +1284,15 @@ table.tbl .opt { color: var(--text-3); font-size: 11px; }
   .hero-meta { gap: 22px; flex-wrap: wrap; }
   .hero-meta b { font-size: 18px; }
   .render-item audio { width: 120px; }
-  .voice-grid { grid-template-columns: 1fr; }
+  /* 音色列表：窄屏时音频独占一行，名称与操作留在首行 */
+  .voice-item { flex-wrap: wrap; row-gap: 8px; }
+  .voice-item .voice-main { flex: 1 1 140px; }
+  .voice-item audio { order: 10; flex: 1 1 100%; width: 100%; }
+  .voice-item .ops { opacity: 1; }
+  /* 改名时收起右侧操作，把宽度让给输入框 */
+  .voice-item.renaming .voice-main { flex: 1 1 auto; }
+  .voice-item.renaming .ops { display: none; }
+  .voice-item > .vsel { align-self: flex-start; margin-top: 5px; }
   .section { padding: 44px 0; }
   .doc-title { font-size: 25px; }
   .modal-body { max-height: none; }
@@ -1870,6 +1898,10 @@ details.acc-dev > .panel-body { border-top: 1px solid var(--line); }
   .btn-xs { height: 32px; padding: 0 12px; }
   .iconbtn { width: 32px; height: 32px; }
   .t2-tab { padding: 7px 14px; }
+
+  /* 音色行内改名：输入框撑开，按钮保持易点 */
+  .voice-item .voice-name-input { height: 36px; font-size: 16px; }
+  .voice-rename .iconbtn { width: 32px; height: 32px; }
 
   /* 结果卡操作区改网格：主操作占满一行，其余两列均分 */
   .result-actions {

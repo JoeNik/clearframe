@@ -64,6 +64,10 @@
   let segBusy = -1;
   // 分段语气编辑失败时保留输入，避免用户重填。
   let segToneDraft = null;
+  // 资料库音色列表的行内重命名状态
+  let renamingVoice = 0;
+  let renameSaving = 0;
+  let voiceRenameDraft = '';
 
   function providerLabel(p) { return p === 'fish' ? 'FishAudio' : 'MiMo'; }
 
@@ -626,6 +630,12 @@
     state.selVoices.forEach(function (id) { if (!ids.has(id)) state.selVoices.delete(id); });
     // 当前选中的克隆音色被删掉时，清空选择
     if (state.voice && state.voice.kind === 'clone' && !ids.has(state.voice.voiceId)) state.voice = null;
+    // 正在改名的音色被删掉时，收起编辑态
+    if (renamingVoice && !ids.has(renamingVoice)) {
+      renamingVoice = 0;
+      renameSaving = 0;
+      voiceRenameDraft = '';
+    }
     renderVoices();
     renderVoicePicker();
   }
@@ -638,6 +648,10 @@
     return state.voices.filter(function (v) { return v.published; });
   }
 
+  function voiceSourceLabel(source) {
+    return source === 'record' ? '录音' : source === 'design' ? '文字设计' : '上传';
+  }
+
   function renderVoices() {
     const grid = $('#voiceGrid');
     const mine = myVoices();
@@ -647,7 +661,7 @@
     if (summary) summary.textContent = mine.length + ' 个我的音色' +
       (pub.length ? ' · ' + pub.length + ' 个官方' : '');
     if (!mine.length) {
-      grid.innerHTML = '<div class="empty" style="grid-column:1/-1;padding:40px 20px">' +
+      grid.innerHTML = '<div class="empty" style="padding:40px 20px">' +
         (pub.length
           ? '还没有自己的克隆音色。官方已发布 ' + pub.length + ' 个音色，可直接在左侧目录选用。'
           : '还没有克隆音色。点右上角「克隆我的声音」，上传或录一段人声。') + '</div>';
@@ -656,26 +670,119 @@
         const sel = state.selVoices.has(v.id) ? ' sel' : '';
         const langTags = (v.langs || []).map(function (l) {
           return '<span class="tag' + (l === 'nan' ? ' tag-lang-nan' : '') + '">' + esc(langLabel(l)) + '</span>';
-        }).join(' ');
-        return '<div class="voice-item' + sel + '" data-id="' + v.id + '">' +
-          '<div class="row1">' +
+        }).join('');
+        const renaming = renamingVoice === v.id;
+        const saving = renameSaving === v.id;
+        const nameHTML = renaming
+          ? '<div class="voice-rename' + (saving ? ' saving' : '') + '" data-id="' + v.id + '">' +
+              '<input class="input voice-name-input" type="text" data-id="' + v.id + '" maxlength="40" ' +
+                'spellcheck="false" aria-label="音色名称" value="' + esc(voiceRenameDraft) + '"' +
+                (saving ? ' disabled' : '') + '>' +
+              '<button class="iconbtn" type="button" data-act="saverename" data-id="' + v.id + '"' +
+                ' title="保存名称" aria-label="保存名称"' + (saving ? ' disabled' : '') + '>' + icon('check', 12) + '</button>' +
+              '<button class="iconbtn" type="button" data-act="cancelrename" data-id="' + v.id + '"' +
+                ' title="取消重命名" aria-label="取消重命名"' + (saving ? ' disabled' : '') + '>' + icon('x', 12) + '</button>' +
+            '</div>'
+          : '<button class="voice-name" type="button" data-act="rename" data-id="' + v.id + '"' +
+            ' title="点击修改名称" aria-label="修改音色名称：' + esc(v.name) + '">' + esc(v.name) + '</button>';
+        return '<div class="voice-item' + sel + (renaming ? ' renaming' : '') + '" data-id="' + v.id + '"' +
+          ' role="listitem"' + (saving ? ' aria-busy="true"' : '') + '>' +
           '<input type="checkbox" class="vsel" data-id="' + v.id + '"' + (sel ? ' checked' : '') +
           ' style="accent-color:var(--accent)">' +
-          '<span class="nm" title="' + esc(v.name) + '">' + esc(v.name) + '</span>' +
-          '<span class="ops">' +
-          '<button class="iconbtn" data-act="langs" data-id="' + v.id + '" title="语言标签">' + icon('globe', 12) + '</button>' +
-          '<button class="iconbtn" data-act="rename" data-id="' + v.id + '" title="重命名">' + icon('edit', 12) + '</button>' +
-          '<button class="iconbtn danger" data-act="del" data-id="' + v.id + '" title="删除">' + icon('trash', 12) + '</button>' +
-          '</span></div>' +
-          '<div class="meta"><span>' + (v.durationMs ? dur(v.durationMs) : '—') + '</span>' +
-          '<span>' + bytes(v.size) + '</span>' +
-          '<span>' + (v.source === 'record' ? '录音' : v.source === 'design' ? '文字设计' : '上传') + '</span>' +
-          '<span>' + (langTags || '未标注语言') + '</span></div>' +
+          '<div class="voice-main">' +
+            '<div class="voice-title">' + nameHTML + '</div>' +
+            '<div class="voice-meta">' +
+              '<span>' + (v.durationMs ? dur(v.durationMs) : '—') + '</span>' +
+              '<span>' + bytes(v.size) + '</span>' +
+              '<span>' + voiceSourceLabel(v.source) + '</span>' +
+              (langTags ? '<span class="voice-langs">' + langTags + '</span>' : '<span>未标注语言</span>') +
+            '</div>' +
+          '</div>' +
           '<audio preload="none" controls src="/api/tts/voices/' + v.id + '/audio"></audio>' +
+          '<span class="ops">' +
+            '<button class="iconbtn" data-act="langs" data-id="' + v.id + '" title="语言标签">' + icon('globe', 12) + '</button>' +
+            '<button class="iconbtn" data-act="rename" data-id="' + v.id + '" title="重命名">' + icon('edit', 12) + '</button>' +
+            '<button class="iconbtn danger" data-act="del" data-id="' + v.id + '" title="删除">' + icon('trash', 12) + '</button>' +
+          '</span>' +
           '</div>';
       }).join('');
     }
     updateVoiceBar();
+  }
+
+  function focusVoiceName(id) {
+    const btn = $('#voiceGrid .voice-item[data-id="' + id + '"] .voice-name');
+    if (btn) btn.focus();
+  }
+
+  function startVoiceRename(id) {
+    if (renameSaving) return;
+    const v = state.voices.find(function (x) { return x.id === id; });
+    if (!v) return;
+    if (renamingVoice === id) {
+      const active = $('#voiceGrid .voice-name-input[data-id="' + id + '"]');
+      if (active) active.focus();
+      return;
+    }
+    renamingVoice = id;
+    voiceRenameDraft = v.name;
+    renderVoices();
+    const input = $('#voiceGrid .voice-name-input[data-id="' + id + '"]');
+    if (input) { input.focus(); input.select(); }
+  }
+
+  function cancelVoiceRename(id) {
+    if (renameSaving) return;
+    renamingVoice = 0;
+    voiceRenameDraft = '';
+    renderVoices();
+    focusVoiceName(id);
+  }
+
+  async function saveVoiceRename(id) {
+    if (renameSaving) return;
+    const v = state.voices.find(function (x) { return x.id === id; });
+    if (!v) return;
+    const input = $('#voiceGrid .voice-name-input[data-id="' + id + '"]');
+    const name = String(input ? input.value : voiceRenameDraft).trim();
+    if (!name) {
+      toast('音色名称不能为空', 'err');
+      if (input) input.focus();
+      return;
+    }
+    if (name === v.name) {
+      cancelVoiceRename(id);
+      return;
+    }
+    renameSaving = id;
+    voiceRenameDraft = name;
+    const row = $('#voiceGrid .voice-item[data-id="' + id + '"]');
+    const box = row && row.querySelector('.voice-rename');
+    if (row) row.setAttribute('aria-busy', 'true');
+    if (box) {
+      box.classList.add('saving');
+      box.querySelectorAll('input, button').forEach(function (el) { el.disabled = true; });
+    }
+    try {
+      await api.patch('/api/tts/voices/' + id, { name: name });
+      // 当前正在用的克隆音色立即改用新名称，目录和「当前音色」一起刷新。
+      if (state.voice && state.voice.kind === 'clone' && state.voice.voiceId === id) {
+        state.voice.name = name;
+      }
+      renamingVoice = 0;
+      renameSaving = 0;
+      voiceRenameDraft = '';
+      await loadVoices();
+      toast('已重命名', 'ok');
+      focusVoiceName(id);
+    } catch (err) {
+      renameSaving = 0;
+      voiceRenameDraft = name;
+      renderVoices();
+      const retry = $('#voiceGrid .voice-name-input[data-id="' + id + '"]');
+      if (retry) { retry.focus(); retry.select(); }
+      toast(err.message, 'err');
+    }
   }
 
   function updateVoiceBar() {
@@ -1981,18 +2088,20 @@
         try {
           await api.post('/api/tts/voices/delete', { ids: [id] });
           state.selVoices.delete(id);
+          if (renamingVoice === id) {
+            renamingVoice = 0;
+            renameSaving = 0;
+            voiceRenameDraft = '';
+          }
           toast('已删除', 'ok');
           await loadVoices();
         } catch (err) { toast(err.message, 'err'); }
       } else if (act === 'rename') {
-        const v = state.voices.find(function (x) { return x.id === id; });
-        const name = prompt('新的音色名称', v ? v.name : '');
-        if (!name || !name.trim()) return;
-        try {
-          await api.patch('/api/tts/voices/' + id, { name: name.trim() });
-          await loadVoices();
-          toast('已重命名', 'ok');
-        } catch (err) { toast(err.message, 'err'); }
+        startVoiceRename(id);
+      } else if (act === 'saverename') {
+        saveVoiceRename(id);
+      } else if (act === 'cancelrename') {
+        cancelVoiceRename(id);
       } else if (act === 'langs') {
         const v = state.voices.find(function (x) { return x.id === id; });
         if (!v) return;
@@ -2012,6 +2121,23 @@
           renderVoicePicker();
           toast(langs.length ? '语言标签已更新：' + langs.join('、') : '已清空语言标签', 'ok');
         } catch (err) { toast(err.message, 'err'); }
+      }
+    });
+    // 音色名称行内编辑：输入保留草稿，Enter 保存，Esc 取消
+    $('#voiceGrid').addEventListener('input', function (e) {
+      if (!e.target.classList.contains('voice-name-input')) return;
+      voiceRenameDraft = e.target.value;
+    });
+    $('#voiceGrid').addEventListener('keydown', function (e) {
+      const input = e.target.closest('.voice-name-input');
+      if (!input || e.isComposing) return;
+      const id = Number(input.getAttribute('data-id'));
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveVoiceRename(id);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelVoiceRename(id);
       }
     });
     $('#voiceSelAll').addEventListener('change', function (e) {
