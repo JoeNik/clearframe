@@ -79,6 +79,101 @@ func TestCanonicalizeWAVRejectsSilence(t *testing.T) {
 	}
 }
 
+// makeWavChannels 生成多声道测试 WAV：每个声道独立振幅与频率（振幅为负表示反相）。
+func makeWavChannels(rate int, amps, freqs []float64, seconds float64) []byte {
+	channels := len(amps)
+	frames := int(float64(rate) * seconds)
+	data := make([]byte, frames*channels*2)
+	for i := 0; i < frames; i++ {
+		for c := 0; c < channels; c++ {
+			v := amps[c] * math.Sin(2*math.Pi*freqs[c]*float64(i)/float64(rate))
+			binary.LittleEndian.PutUint16(data[(i*channels+c)*2:], uint16(int16(v*32767)))
+		}
+	}
+	buf := make([]byte, 44+len(data))
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(buf)-8))
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1)
+	binary.LittleEndian.PutUint16(buf[22:24], uint16(channels))
+	binary.LittleEndian.PutUint32(buf[24:28], uint32(rate))
+	block := channels * 2
+	binary.LittleEndian.PutUint32(buf[28:32], uint32(rate*block))
+	binary.LittleEndian.PutUint16(buf[32:34], uint16(block))
+	binary.LittleEndian.PutUint16(buf[34:36], 16)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(len(data)))
+	copy(buf[44:], data)
+	return buf
+}
+
+// pcm16RMS 只统计中间段，避开首尾淡入淡出。
+func pcm16RMS(data []byte) float64 {
+	n := len(data) / 2
+	if n < 4 {
+		return 0
+	}
+	start, end := n/4, n-n/4
+	var sum float64
+	for i := start; i < end; i++ {
+		v := float64(int16(binary.LittleEndian.Uint16(data[i*2:]))) / 32768
+		sum += v * v
+	}
+	return math.Sqrt(sum / float64(end-start))
+}
+
+func TestCanonicalizeWAVPhaseInvertedStereo(t *testing.T) {
+	// 左右声道反相。若简单相加会得到静音，克隆样本就废了。
+	raw := makeWavChannels(48000, []float64{0.3, -0.3}, []float64{440, 440}, 2.0)
+	out, err := CanonicalizeWAV(raw)
+	if err != nil {
+		t.Fatalf("canonicalize phase-inverted stereo: %v", err)
+	}
+	info, err := parseWAV(out)
+	if err != nil {
+		t.Fatalf("parse output: %v", err)
+	}
+	if rms := pcm16RMS(info.data); rms < 0.1 {
+		t.Fatalf("phase-inverted sample lost its voice, rms=%.3f", rms)
+	}
+}
+
+func TestCanonicalizeWAVPrefersVoiceChannel(t *testing.T) {
+	// 左声道是很响的低频轰鸣，右声道是较轻的人声频段信号。选错声道会留下轰鸣。
+	raw := makeWavChannels(48000, []float64{1.0, 0.25}, []float64{20, 1000}, 2.0)
+	out, err := CanonicalizeWAV(raw)
+	if err != nil {
+		t.Fatalf("canonicalize stereo: %v", err)
+	}
+	info, err := parseWAV(out)
+	if err != nil {
+		t.Fatalf("parse output: %v", err)
+	}
+	if rms := pcm16RMS(info.data); rms > 0.35 {
+		t.Fatalf("picked the rumble channel, rms=%.3f (voice channel should be ~0.18)", rms)
+	}
+}
+
+func TestResampleRemovesAliasing(t *testing.T) {
+	const inRate, outRate = 48000, 24000
+	s := make([]float32, inRate)
+	for i := range s {
+		s[i] = 0.5 * float32(math.Sin(2*math.Pi*20000*float64(i)/float64(inRate)))
+	}
+	out := resample(s, inRate, outRate)
+	start, end := len(out)/10, len(out)-len(out)/10
+	var sum float64
+	for i := start; i < end; i++ {
+		sum += float64(out[i]) * float64(out[i])
+	}
+	rms := math.Sqrt(sum / float64(end-start))
+	if rms > 0.1 {
+		t.Fatalf("20kHz tone aliased into audible band, rms=%.3f", rms)
+	}
+}
+
 func TestDetectMime(t *testing.T) {
 	cases := []struct {
 		data []byte

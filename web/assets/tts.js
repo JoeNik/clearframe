@@ -363,7 +363,7 @@
     let mono = toMono(audioBuf);
     const trimmed = trimSilence(mono, audioBuf.sampleRate);
     if (!trimmed || !trimmed.length) return null;
-    mono = trimmed;
+    mono = removeDC(trimmed);
     let dur = mono.length / audioBuf.sampleRate;
     let truncated = false;
     if (dur > maxSec) {
@@ -371,6 +371,7 @@
       dur = maxSec;
       truncated = true;
     }
+    applyFades(mono, audioBuf.sampleRate);
     return {
       blob: encodeWav(mono, audioBuf.sampleRate, SAMPLE_RATE),
       durationMs: Math.round(dur * 1000),
@@ -379,11 +380,70 @@
   }
 
   function toMono(buf) {
-    if (buf.numberOfChannels === 1) return buf.getChannelData(0);
-    const n = buf.length, out = new Float32Array(n);
-    for (let c = 0; c < buf.numberOfChannels; c++) {
+    const ch = buf.numberOfChannels;
+    if (ch === 1) return buf.getChannelData(0);
+    // 多声道不做简单平均：反相或有时差的声道相加会抵消人声、产生梳状滤波，
+    // 克隆出来就会「不像」甚至变成另一种声音。按语音频段能量选最清晰的一路。
+    const sr = buf.sampleRate || 48000;
+    const hpA = Math.exp(-2 * Math.PI * 120 / sr);
+    const lpB = 1 - Math.exp(-2 * Math.PI * 3600 / sr);
+    const limit = Math.min(buf.length, Math.floor(sr * 90));
+    let best = 0, bestScore = -1;
+    for (let c = 0; c < ch; c++) {
       const d = buf.getChannelData(c);
-      for (let i = 0; i < n; i++) out[i] += d[i] / buf.numberOfChannels;
+      let hx = 0, hy = 0, lp = 0, sum = 0;
+      for (let i = 0; i < limit; i++) {
+        const x = d[i];
+        hy = hpA * (hy + x - hx);
+        hx = x;
+        lp += lpB * (hy - lp);
+        sum += lp * lp;
+      }
+      if (sum > bestScore) { best = c; bestScore = sum; }
+    }
+    return buf.getChannelData(best);
+  }
+
+  // 去直流与首尾淡入淡出：避免克隆样本带着低频偏置或截断爆音。
+  function removeDC(s) {
+    if (!s.length) return s;
+    let sum = 0;
+    for (let i = 0; i < s.length; i++) sum += s[i];
+    const mean = sum / s.length;
+    if (Math.abs(mean) > 1e-4) {
+      for (let i = 0; i < s.length; i++) s[i] -= mean;
+    }
+    return s;
+  }
+
+  function applyFades(s, sr) {
+    if (s.length < 2) return s;
+    let n = Math.max(1, Math.floor(sr * 0.01));
+    if (n > Math.floor(s.length / 2)) n = Math.floor(s.length / 2);
+    for (let i = 0; i < n; i++) {
+      const g = i / n;
+      s[i] *= g;
+      s[s.length - 1 - i] *= g;
+    }
+    return s;
+  }
+
+  // 下采样前做四阶低通（两级二阶 Butterworth），避免高频折叠成金属感/啸叫。
+  function lowPass(s, sr, cutoff) {
+    if (!s.length || sr <= 0 || cutoff <= 0 || cutoff >= sr / 2) return s;
+    const w0 = 2 * Math.PI * cutoff / sr;
+    const cosw = Math.cos(w0);
+    const alpha = Math.sin(w0) / Math.SQRT2;
+    const b0 = (1 - cosw) / 2, b1 = 1 - cosw, b2 = b0;
+    const a0 = 1 + alpha, a1 = -2 * cosw, a2 = 1 - alpha;
+    const out = new Float32Array(s.length);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < s.length; i++) {
+      const x = s[i];
+      const y = (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+      out[i] = y;
+      x2 = x1; x1 = x;
+      y2 = y1; y1 = y;
     }
     return out;
   }
@@ -392,12 +452,17 @@
     const TARGET = target || 44100;
     let s = samples, r = sr;
     if (sr !== TARGET) {
+      if (sr > TARGET) {
+        const cutoff = 0.45 * TARGET;
+        s = lowPass(s, sr, cutoff);
+        s = lowPass(s, sr, cutoff);
+      }
       r = TARGET;
-      const L = Math.floor(samples.length * TARGET / sr);
+      const L = Math.floor(s.length * TARGET / sr);
       const out = new Float32Array(L);
       for (let i = 0; i < L; i++) {
         const t = i * sr / TARGET, j = Math.floor(t), f = t - j;
-        out[i] = (samples[j] || 0) * (1 - f) + (samples[j + 1] || 0) * f;
+        out[i] = (s[j] || 0) * (1 - f) + (s[j + 1] || 0) * f;
       }
       s = out;
     }

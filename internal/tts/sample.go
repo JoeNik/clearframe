@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,48 @@ func FFmpegBin() string {
 func ffmpegAvailable() bool {
 	_, err := exec.LookPath(FFmpegBin())
 	return err == nil
+}
+
+// FFprobeBin 返回 ffprobe 路径：默认与 ffmpeg 同目录，便于自定义 FFMPEG_BIN 时一起使用。
+func FFprobeBin() string {
+	if p := strings.TrimSpace(os.Getenv("FFPROBE_BIN")); p != "" {
+		return p
+	}
+	bin := FFmpegBin()
+	if dir := filepath.Dir(bin); dir != "." && dir != "" {
+		cand := filepath.Join(dir, "ffprobe")
+		if runtime.GOOS == "windows" {
+			cand += ".exe"
+		}
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return "ffprobe"
+}
+
+// probeAudioStreams 统计文件里的音轨数量；ffprobe 不可用时返回错误，
+// 调用方回退到 ffmpeg 的错误信息。
+func probeAudioStreams(ctx context.Context, in string) (int, error) {
+	bin := FFprobeBin()
+	if _, err := exec.LookPath(bin); err != nil {
+		return 0, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, bin,
+		"-v", "error", "-select_streams", "a",
+		"-show_entries", "stream=index", "-of", "csv=p=0", in).Output()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // NormalizeSample 把上传的音频/视频归一化为标准样本。
@@ -116,15 +159,28 @@ func convertWithFFmpeg(ctx context.Context, data []byte, ext string) ([]byte, er
 	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin,
-		"-hide_banner", "-loglevel", "error", "-y",
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
 		"-i", in,
-		"-vn", "-ac", "1", "-ar", strconv.Itoa(SampleRate),
+		// 明确只取第一条音轨，避免容器里的封面图/字幕/数据流干扰输出。
+		// 这里保留双声道：ffmpeg 的 -ac 1 会把反相声道直接相加抵消，
+		// 交给 CanonicalizeWAV 按语音能量选声道更稳。
+		"-map", "0:a:0?",
+		"-vn", "-ac", "2", "-ar", strconv.Itoa(SampleRate),
 		"-t", strconv.Itoa(MaxSampleSec),
 		"-c:a", "pcm_s16le", "-f", "wav", out)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		// 没有音轨时 ffmpeg 只会给一句 "Output file does not contain any stream"，
+		// 对用户没有意义；这里探测一次，给出能照着处理的原因。
+		if n, perr := probeAudioStreams(ctx, in); perr == nil && n == 0 {
+			return nil, errors.New("文件里没有音轨，无法提取人声。请换一个带声音的视频/音频，或先提取音频后上传")
+		}
 		msg := strings.TrimSpace(stderr.String())
+		if strings.Contains(msg, "does not contain any stream") ||
+			strings.Contains(msg, "matches no streams") {
+			return nil, errors.New("没有从文件中找到可用音轨，可能文件没有声音或音轨已损坏。请换一个带人声的文件")
+		}
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -201,12 +257,15 @@ func CanonicalizeWAV(raw []byte) ([]byte, error) {
 	if dur := float64(len(mono)) / float64(info.sampleRate); dur < minSampleSec {
 		return nil, fmt.Errorf("有效人声只有 %.1f 秒，请上传 1 秒以上的样本（建议 10 秒以上）", dur)
 	}
+	removeDC(mono)
 	if info.sampleRate != SampleRate {
 		mono = resample(mono, info.sampleRate, SampleRate)
 	}
 	if max := MaxSampleSec * SampleRate; len(mono) > max {
 		mono = mono[:max]
 	}
+	// 截断处做 10ms 淡入淡出，避免给克隆模型留下爆音/咔哒声。
+	applyFades(mono, SampleRate)
 	return encodePCM16Wav(mono, SampleRate), nil
 }
 
@@ -290,36 +349,108 @@ func decodeWAVMono(info *wavInfo) ([]float32, error) {
 		return nil, errors.New("WAV 参数异常")
 	}
 	frames := len(info.data) / block
+	if frames <= 0 {
+		return nil, errors.New("WAV 没有音频数据")
+	}
+	// 多声道不再简单平均：左右声道相位相反或存在时间差时，平均会造成
+	// 人声抵消/梳状滤波，克隆出来就会「不像」甚至变成另一种声音。
+	// 按语音频段能量选最清晰的一路，5.1 里通常就是中置声道。
+	ch := 0
+	if info.channels > 1 {
+		ch = bestVoiceChannel(info, bytesPer, block, frames)
+	}
 	out := make([]float32, frames)
+	base := ch * bytesPer
 	for i := 0; i < frames; i++ {
-		base := i * block
-		var sum float64
-		for c := 0; c < info.channels; c++ {
-			off := base + c*bytesPer
-			var v float64
-			switch {
-			case info.formatTag == 3 && info.bits == 32:
-				v = float64(math.Float32frombits(binary.LittleEndian.Uint32(info.data[off : off+4])))
-			case info.formatTag == 3 && info.bits == 64:
-				v = math.Float64frombits(binary.LittleEndian.Uint64(info.data[off : off+8]))
-			case info.formatTag == 1 && info.bits == 8:
-				v = (float64(info.data[off]) - 128) / 120
-			case info.formatTag == 1 && info.bits == 16:
-				v = float64(int16(binary.LittleEndian.Uint16(info.data[off:off+2]))) / 32768
-			case info.formatTag == 1 && info.bits == 24:
-				u := uint32(info.data[off]) | uint32(info.data[off+1])<<8 | uint32(info.data[off+2])<<16
-				if u&0x800000 != 0 {
-					u |= 0xFF000000
-				}
-				v = float64(int32(u)) / 8388608
-			case info.formatTag == 1 && info.bits == 32:
-				v = float64(int32(binary.LittleEndian.Uint32(info.data[off:off+4]))) / 2147483648
-			}
-			sum += v
-		}
-		out[i] = float32(sum / float64(info.channels))
+		out[i] = float32(wavSampleAt(info, i*block+base))
 	}
 	return out, nil
+}
+
+// bestVoiceChannel 用 120Hz 高通 + 3600Hz 低通后的能量挑声道，
+// 避开低频轰鸣、相位抵消和声道间时间差带来的失真。
+func bestVoiceChannel(info *wavInfo, bytesPer, block, frames int) int {
+	if info.sampleRate <= 0 {
+		return 0
+	}
+	hpA := math.Exp(-2 * math.Pi * 120 / float64(info.sampleRate))
+	lpB := 1 - math.Exp(-2*math.Pi*3600/float64(info.sampleRate))
+	best, bestScore := 0, -1.0
+	for c := 0; c < info.channels; c++ {
+		var hx, hy, lp, sum float64
+		off := c * bytesPer
+		for i := 0; i < frames; i++ {
+			x := wavSampleAt(info, off+i*block)
+			hy = hpA * (hy + x - hx)
+			hx = x
+			lp += lpB * (hy - lp)
+			sum += lp * lp
+		}
+		if sum > bestScore {
+			best, bestScore = c, sum
+		}
+	}
+	return best
+}
+
+// wavSampleAt 读取一帧里某个声道的值，统一归一化到 [-1, 1]。
+func wavSampleAt(info *wavInfo, off int) float64 {
+	switch {
+	case info.formatTag == 3 && info.bits == 32:
+		return float64(math.Float32frombits(binary.LittleEndian.Uint32(info.data[off : off+4])))
+	case info.formatTag == 3 && info.bits == 64:
+		return math.Float64frombits(binary.LittleEndian.Uint64(info.data[off : off+8]))
+	case info.formatTag == 1 && info.bits == 8:
+		return (float64(info.data[off]) - 128) / 128
+	case info.formatTag == 1 && info.bits == 16:
+		return float64(int16(binary.LittleEndian.Uint16(info.data[off:off+2]))) / 32768
+	case info.formatTag == 1 && info.bits == 24:
+		u := uint32(info.data[off]) | uint32(info.data[off+1])<<8 | uint32(info.data[off+2])<<16
+		if u&0x800000 != 0 {
+			u |= 0xFF000000
+		}
+		return float64(int32(u)) / 8388608
+	case info.formatTag == 1 && info.bits == 32:
+		return float64(int32(binary.LittleEndian.Uint32(info.data[off:off+4]))) / 2147483648
+	}
+	return 0
+}
+
+// removeDC 去掉直流偏置，避免克隆模型学到低频嗡嗡声。
+func removeDC(s []float32) {
+	if len(s) == 0 {
+		return
+	}
+	var sum float64
+	for _, v := range s {
+		sum += float64(v)
+	}
+	mean := sum / float64(len(s))
+	if math.Abs(mean) < 1e-4 {
+		return
+	}
+	for i, v := range s {
+		s[i] = float32(float64(v) - mean)
+	}
+}
+
+// applyFades 在首尾各做 10ms 淡入淡出，消除截断产生的爆音。
+func applyFades(s []float32, rate int) {
+	if len(s) < 2 || rate <= 0 {
+		return
+	}
+	n := rate / 100
+	if n < 1 {
+		n = 1
+	}
+	if n > len(s)/2 {
+		n = len(s) / 2
+	}
+	for i := 0; i < n; i++ {
+		g := float32(i) / float32(n)
+		s[i] *= g
+		s[len(s)-1-i] *= g
+	}
 }
 
 // trimSilence 去掉首尾静音，保留 0.2 秒缓冲，避免把起音和尾音切掉。
@@ -347,10 +478,16 @@ func trimSilence(s []float32, rate int) []float32 {
 	return s[start : end+1]
 }
 
-// resample 线性插值/窗口平均重采样；参考音频对精度要求不高，胜在稳定无依赖。
+// resample 下采样前先做四阶低通，避免高频折叠成金属感/啸叫；
+// 参考音频对精度要求不高，胜在稳定无依赖。
 func resample(s []float32, inRate, outRate int) []float32 {
 	if inRate == outRate || len(s) == 0 {
 		return s
+	}
+	if inRate > outRate {
+		cutoff := 0.45 * float64(outRate)
+		s = biquadLowPass(s, inRate, cutoff)
+		s = biquadLowPass(s, inRate, cutoff)
 	}
 	ratio := float64(inRate) / float64(outRate)
 	n := int(float64(len(s)) / ratio)
@@ -358,27 +495,6 @@ func resample(s []float32, inRate, outRate int) []float32 {
 		return s
 	}
 	out := make([]float32, n)
-	if inRate > outRate {
-		for i := 0; i < n; i++ {
-			a := int(float64(i) * ratio)
-			b := int(float64(i+1) * ratio)
-			if b <= a {
-				b = a + 1
-			}
-			if b > len(s) {
-				b = len(s)
-			}
-			if a >= len(s) {
-				a = len(s) - 1
-			}
-			var sum float32
-			for j := a; j < b; j++ {
-				sum += s[j]
-			}
-			out[i] = sum / float32(b-a)
-		}
-		return out
-	}
 	for i := 0; i < n; i++ {
 		t := float64(i) * ratio
 		j := int(t)
@@ -389,6 +505,34 @@ func resample(s []float32, inRate, outRate int) []float32 {
 			v2 = s[j+1]
 		}
 		out[i] = v1*(1-f) + v2*f
+	}
+	return out
+}
+
+// biquadLowPass 二阶 Butterworth 低通（Q=1/√2）。
+func biquadLowPass(s []float32, rate int, cutoff float64) []float32 {
+	if len(s) == 0 || rate <= 0 || cutoff <= 0 || cutoff >= float64(rate)/2 {
+		return s
+	}
+	w0 := 2 * math.Pi * cutoff / float64(rate)
+	cosw := math.Cos(w0)
+	alpha := math.Sin(w0) / math.Sqrt2
+	b0 := (1 - cosw) / 2
+	b1 := 1 - cosw
+	b2 := b0
+	a0 := 1 + alpha
+	a1 := -2 * cosw
+	a2 := 1 - alpha
+	out := make([]float32, len(s))
+	var x1, x2, y1, y2 float64
+	for i, xf := range s {
+		x := float64(xf)
+		y := (b0*x + b1*x1 + b2*x2 - a1*y1 - a2*y2) / a0
+		out[i] = float32(y)
+		x2 = x1
+		x1 = x
+		y2 = y1
+		y1 = y
 	}
 	return out
 }

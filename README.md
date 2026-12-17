@@ -70,6 +70,7 @@ PORT=8080 DATA_DIR=./data ./clearframe
 | `ADMIN_PASSWORD` | 内置默认 | 未设置时用内置默认密码（首次启动日志会打印），**首次进入后台会强制要求修改**，公网部署建议直接覆盖 |
 | `TRUST_PROXY` | `0` | 部署在 Nginx / CDN 之后设为 `1`，才会信任 `X-Forwarded-For` |
 | `FFMPEG_BIN` | `ffmpeg` | 视频抽取音轨所用的 ffmpeg 可执行文件路径（Docker 镜像已内置） |
+| `FFPROBE_BIN` | 与 ffmpeg 同目录的 `ffprobe` | 探测音轨数量；用于区分「视频没有音轨」和普通转码失败 |
 
 ---
 
@@ -187,10 +188,12 @@ PORT=8080 DATA_DIR=./data ./clearframe
 `/tts` 支持上传音频或直接录音克隆音色，批量多选下载、一键清空。
 
 - **双供应商**：MiMo（小米）与 FishAudio，默认进入 MiMo，前台可切换；后台可分别关闭任一供应商。
-- **音色克隆**：上传样本统一转成 24kHz 单声道 WAV、去首尾静音、最长 30 秒后再送上游，
-  修复「克隆成功但音色不对」；FishAudio 首次合成时用样本自动创建持久克隆模型。
+- **音色克隆**：上传样本先做声道选择（避免反相/时差声道互相抵消）、去直流、降采样抗混叠、
+  首尾淡入淡出，再转成 24kHz 单声道 WAV 并截到 30 秒后送上游；FishAudio 首次合成时用样本
+  自动创建持久克隆模型。
 - **视频直传**：支持 MP4 / MOV / WEBM / MKV / AVI 等常见视频，浏览器优先本地抽取音轨，
-  无法解码时由服务端 ffmpeg 兜底（Docker 镜像已内置 ffmpeg）。
+  无法解码时由服务端 ffmpeg 兜底（Docker 镜像已内置 ffmpeg）；文件没有音轨时直接提示原因，
+  不再抛出 ffmpeg 的 “does not contain any stream”。
 - **FishAudio 预置音色**：后台可配置 TTS 模型列表（s3-pro、s2.1-pro 等，前台可选），
   也可从 FishAudio 公共音色库一键加入预置音色。
 - **音视频转文案**：合成台「从音视频提取文案」直接上传音频/视频，FishAudio ASR 转写后填入合成文本；
