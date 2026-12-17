@@ -259,7 +259,7 @@ func TestSynthesizeToneForcesAIAndJoinsPrompt(t *testing.T) {
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{
-				"message": map[string]any{"content": "(温柔)这句用指定的语气读。"},
+				"message": map[string]any{"content": "(温柔)这句要压低声音。"},
 			}},
 		})
 	}))
@@ -305,6 +305,12 @@ func TestSynthesizeToneForcesAIAndJoinsPrompt(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(firstAI, "压低声音，像在耳边说话") {
 		t.Fatalf("AI prompt should include the per-line tone: %s", firstAI)
+	}
+	if !strings.Contains(firstAI, "标签格式化器") || !strings.Contains(firstAI, "正文必须逐字保留") {
+		t.Fatalf("tone mode should use the tag-only prompt: %s", firstAI)
+	}
+	if strings.Contains(firstAI, "给文本加上情绪和停顿标签") {
+		t.Fatalf("tone mode must not use the creative rewriting prompt: %s", firstAI)
 	}
 	enhancedID := synthRenderID(first)
 

@@ -271,6 +271,49 @@ func TestEnhancedTextRepeats(t *testing.T) {
 	}
 }
 
+func TestEnhancedTextKeepsOriginal(t *testing.T) {
+	cases := []struct {
+		name     string
+		original string
+		enhanced string
+		want     bool
+	}{
+		{"prefix tag", "这句要压低声音。", "[轻声]这句要压低声音。", true},
+		{"local tags", "这句要压低声音。", "这句要<slow>压低</slow>声音。", true},
+		{"punctuation change", "这句要压低声音。", "[轻声]这句要压低声音！", true},
+		{"rewritten word", "这句要压低声音。", "[轻声]这句话要小声说。", false},
+		{"added words", "这句要压低声音。", "[轻声]这句要压低声音，别让人听见。", false},
+		{"repeated text", "这句要压低声音。", "[轻声]这句要压低声音。[轻声]这句要压低声音。", false},
+		{"plain text", "这句要压低声音。", "这句要压低声音。", true},
+	}
+	for _, tc := range cases {
+		if got := EnhancedTextKeepsOriginal(tc.original, tc.enhanced); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBuildToneTagPromptKeepsTextAndTone(t *testing.T) {
+	fish := BuildToneTagPrompt("fish", "声音欢快 元气满满，尾音拉长")
+	if !strings.Contains(fish, "声音欢快 元气满满，尾音拉长") {
+		t.Fatalf("fish prompt missing tone: %s", fish)
+	}
+	if !strings.Contains(fish, "禁止改写") || !strings.Contains(fish, "<slow>") {
+		t.Fatalf("fish prompt missing tag-only rules: %s", fish)
+	}
+	if strings.Contains(fish, "结合语境") || strings.Contains(fish, "情绪转折") {
+		t.Fatalf("fish prompt must not carry creative rewriting rules: %s", fish)
+	}
+
+	mimo := BuildToneTagPrompt("mimo", "压低声音\n尾音拉长")
+	if !strings.Contains(mimo, "压低声音 尾音拉长") {
+		t.Fatalf("mimo prompt should keep the tone on one line: %q", mimo)
+	}
+	if !strings.Contains(mimo, "半角圆括号") || !strings.Contains(mimo, "原文逐字") {
+		t.Fatalf("mimo prompt missing tag-only rules: %s", mimo)
+	}
+}
+
 func TestEnhancerAnthropicMessages(t *testing.T) {
 	var path, key, version string
 	var body map[string]any

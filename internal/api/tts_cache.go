@@ -42,7 +42,7 @@ type synthCacheConditions struct {
 
 // enhanceCacheState 判断本次请求是否真的会使用 AI 情感标签，并给出
 // 影响输出结果的配置指纹。API Key 不参与指纹：换 Key 不应让缓存失效。
-func (s *Server) enhanceCacheState(r *http.Request, cfg store.TTSConfig, provider, mode string,
+func (s *Server) enhanceCacheState(r *http.Request, cfg store.TTSConfig, provider, mode, tone string,
 	want bool) (bool, string) {
 	if !want {
 		return false, ""
@@ -62,13 +62,23 @@ func (s *Server) enhanceCacheState(r *http.Request, cfg store.TTSConfig, provide
 			return false, ""
 		}
 	}
-	prompt := e.MimoPrompt
-	if provider == "fish" {
-		prompt = e.FishPrompt
+	tone = strings.TrimSpace(tone)
+	var fp string
+	if tone != "" {
+		// 填了语气时不使用后台创作提示词，改为固定的“只转换标签”提示词；
+		// 语气本身已进入主缓存键，这里只记录提示词版本和 AI 配置。
+		fp = hashCacheParts("enhance-tone", tts.ToneTagPromptVersion, provider,
+			ai.ID, ai.Format, ai.BaseURL, ai.Model,
+			fmt.Sprint(ai.MaxTokens), fmt.Sprint(ai.Temperature))
+	} else {
+		prompt := e.MimoPrompt
+		if provider == "fish" {
+			prompt = e.FishPrompt
+		}
+		// ID/Format/BaseURL/Model/Prompt/采样参数都会改变 AI 输出；Key 只影响可用性，不参与。
+		fp = hashCacheParts("enhance", ai.ID, ai.Format, ai.BaseURL, ai.Model, prompt,
+			fmt.Sprint(ai.MaxTokens), fmt.Sprint(ai.Temperature))
 	}
-	// ID/Format/BaseURL/Model/Prompt/采样参数都会改变 AI 输出；Key 只影响可用性，不参与。
-	fp := hashCacheParts("enhance", ai.ID, ai.Format, ai.BaseURL, ai.Model, prompt,
-		fmt.Sprint(ai.MaxTokens), fmt.Sprint(ai.Temperature))
 	return true, fp
 }
 

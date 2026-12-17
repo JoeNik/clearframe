@@ -232,7 +232,7 @@
           '<div class="tone-edit">' +
             '<input class="tone-input" type="text" maxlength="200" spellcheck="false" ' +
               'placeholder="这一句怎么读？留空则按默认" value="' + esc(row.tone) + '">' +
-            '<span class="tone-ai" title="填了语气会自动调用 AI，并把提示词一起发给它">AI</span>' +
+            '<span class="tone-ai" title="填了语气会自动调用 AI，只把语气转换成标签，不改写正文">AI</span>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -898,9 +898,13 @@
       : (enh.attempted ? ' · <span class="enhance-miss" title="' +
           (enh.reason === 'duplicated'
             ? 'AI 返回了重复正文，已按原文合成，避免连读两遍'
-            : 'AI 标签未生效，已按原文合成') + '">原文合成</span>' : '')) +
+            : enh.reason === 'text_changed'
+              ? 'AI 改动了正文，已按原文合成，避免念错或加词'
+              : enh.reason === 'no_tags'
+                ? 'AI 没有生成可用标签，已按原文合成'
+                : 'AI 标签未生效，已按原文合成') + '">原文合成</span>' : '')) +
       (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
-      (res.tone && enh.applied ? ' · <span class="tag tag-ai" title="这一句按你填的语气由 AI 改写">逐句语气</span>' : '') +
+      (res.tone && enh.applied ? ' · <span class="tag tag-ai" title="这一句由 AI 把语气转换成标签，正文保持原文">逐句语气</span>' : '') +
       (res.cached ? ' · <span class="tag">缓存复用</span>' : '') +
       (res.forced ? ' · <span class="tag" title="已跳过缓存重新生成">新生成</span>' : '') +
       (res.fallbackFrom === 'fish' ? ' · <span class="tag tag-off" title="FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成">已切换 MiMo</span>' : '');
@@ -926,7 +930,7 @@
     return '<div class="seg-edit" data-i="' + i + '">' +
       '<div class="seg-edit-head">' +
         '<span class="seg-edit-title">' + esc(seg) + ' 的语气</span>' +
-        '<span class="seg-ai" title="填了语气会调用 AI，并把提示词一起发给它">AI</span>' +
+        '<span class="seg-ai" title="填了语气会调用 AI，只把语气转换成标签，不改写正文">AI</span>' +
       '</div>' +
       '<div class="seg-edit-row">' +
         '<input class="tone-input seg-tone-input" type="text" maxlength="200" spellcheck="false" ' +
@@ -1266,7 +1270,7 @@
               res = await postMimoFallback(base);
               fellBack = true;
               preferMimoFallback = true;
-              toast('FishAudio 自定义音色暂不可用，已自动改用 MiMo 合成', 'ok');
+              toast('FishAudio 自定义音色合成失败：' + firstErr.message + '；已改用 MiMo 合成', 'warn', 7000);
             } catch (secondErr) {
               throw new Error(firstErr.message + '；改用 MiMo 也失败：' + secondErr.message);
             }

@@ -785,8 +785,8 @@ type synthBody struct {
 	Speed float64 `json:"speed,omitempty"`
 	// 前端可选择关闭本次 AI 标签增强；不传时按后台配置默认开启。
 	Enhance *bool `json:"enhance,omitempty"`
-	// Tone 是这一句的额外语气要求（批量模式逐句填写）。非空时自动调用 AI，
-	// 并和正文一起交给 AI 生成情绪/停顿标签；同时参与缓存键。
+	// Tone 是这一句的额外语气要求（批量模式逐句填写）。非空时强制调用 AI，
+	// 但 AI 只负责把语气转换成模型支持的标签，不参与正文改写；同时参与缓存键。
 	Tone string `json:"tone,omitempty"`
 	// Force 为 true 时跳过缓存查询，强制重新调用上游生成；
 	// 新结果仍写入同一缓存键，后续相同条件会复用这次的结果。
@@ -854,7 +854,7 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	body.SegmentIndex, body.SegmentTotal = normalizeSegment(body.SegmentIndex, body.SegmentTotal)
 	wantEnhance := body.Enhance == nil || *body.Enhance || tone != ""
 	enhanceActive, enhanceFP := s.enhanceCacheState(r, cfg, provider,
-		synthEnhanceMode(provider, body), wantEnhance)
+		synthEnhanceMode(provider, body), tone, wantEnhance)
 	traditionalFP := ""
 	if body.Traditional && provider == "fish" {
 		traditionalFP = taiwaneseCacheFP(cfg)
@@ -1062,6 +1062,12 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 			return
 		}
 		refID = v.FishModelID
+		refState := "待创建"
+		if refID != "" {
+			refState = "已存在 " + shortID(refID)
+		}
+		log.Printf("[tts] FishAudio 克隆合成 voice=%d(%q) model=%s fish_model=%s",
+			v.ID, v.Name, model, refState)
 	}
 
 	// 首次用 FishAudio 合成该克隆音色时，惰性创建持久克隆模型（fast 模式立即可用）
@@ -1083,19 +1089,30 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 	}
 
 	usedModel := model
+	refBroken := false
 	audio, err := doSynth(usedModel, refID)
 	if err != nil && cloneVoice != nil && cloneVoice.FishModelID != "" {
 		// 模型可能属于旧 API Key 账号或已被删除：重建一次后重试
 		var fe *tts.FishHTTPError
 		if errors.As(err, &fe) && fe.Status == http.StatusNotFound {
+			log.Printf("[tts] FishAudio 克隆音色 %q 的模型 %s 已失效，尝试重建",
+				cloneVoice.Name, shortID(refID))
 			if id, e2 := s.createFishVoice(fc, cloneVoice.Name, normalized); e2 == nil {
 				_ = s.st.SetVoiceFishModel(cloneVoice.ID, id)
 				refID = id
 				audio, err = doSynth(usedModel, refID)
+				log.Printf("[tts] FishAudio 已重建克隆音色 %q（%s），用模型 %s 重试合成",
+					cloneVoice.Name, shortID(id), usedModel)
+			} else {
+				// 重建失败（常见是新 Key 没有付费额度，/model 返回 402）不能吞掉：
+				// 以重建错误为主错误，前端与日志才能看到真正原因。
+				log.Printf("[tts] FishAudio 重建克隆音色 %q 失败: %v", cloneVoice.Name, e2)
+				err = fmt.Errorf("音色在 FishAudio 的克隆模型已失效（%v）；重建失败：%w", err, e2)
+				refBroken = true
 			}
 		}
 	}
-	if err != nil {
+	if err != nil && !refBroken {
 		// 付费模型余额不足时，FishAudio 会明确返回 402；免费模型支持同一个
 		// reference_id，换 model 头即可继续用自定义音色，不必直接切到 MiMo。
 		audio, usedModel, err = fishRetryFreeModels(func(m string) ([]byte, error) {
@@ -1131,10 +1148,24 @@ func mimoModelFor(t store.TTSConfig, mode string) string {
 	}
 }
 
+// shortID 日志里只保留上游 ID 前 8 位，够定位也不会刷屏。
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8] + "…"
+	}
+	return id
+}
+
 func (s *Server) createFishVoice(fc *tts.FishClient, name string, sample []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
-	return fc.CreateVoice(ctx, name, sample)
+	id, err := fc.CreateVoice(ctx, name, sample)
+	if err != nil {
+		log.Printf("[tts] FishAudio 创建自定义音色失败 voice=%q: %v", name, err)
+		return "", err
+	}
+	log.Printf("[tts] FishAudio 已创建自定义音色 voice=%q model=%s", name, shortID(id))
+	return id, nil
 }
 
 func (s *Server) finishSynthesis(w http.ResponseWriter, owner string, voiceID int64,

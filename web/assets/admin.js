@@ -3105,6 +3105,28 @@
     });
   }
 
+  // prettyPayload 把行为日志里的单行 JSON 摘要转成缩进文本。
+  // 摘要可能带截断省略号（…）或请求尾部追加的 " ?query"，解析失败时原样返回。
+  function prettyPayload(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    const pretty = function (text) {
+      try {
+        return JSON.stringify(JSON.parse(text), null, 2);
+      } catch (err) {
+        return null;
+      }
+    };
+    const whole = pretty(s);
+    if (whole !== null) return whole;
+    const q = s.indexOf(' ?');
+    if (q > 0) {
+      const head = pretty(s.slice(0, q));
+      if (head !== null) return head + '\n\n?' + s.slice(q + 2);
+    }
+    return s;
+  }
+
   function openActDetail(e) {
     const row = function (k, v) {
       return '<div class="act-detail-row"><span>' + esc(k) + '</span><b>' + v + '</b></div>';
@@ -3115,6 +3137,8 @@
       ? '<div class="act-detail-target"><span>' + targetLabel + '</span><div class="mono">' +
         esc(e.target) + '</div><button type="button" class="btn btn-quiet btn-sm" id="actCopyTarget">复制</button></div>'
       : '';
+    const reqText = prettyPayload(e.req);
+    const respText = prettyPayload(e.resp);
     const body = '<div class="act-detail">' +
       row('时间', esc(actFullTime(e.ts))) +
       row('账号', esc(actActor(e)) + ' <span class="act-who-kind">' + esc(actActorKind(e)) + '</span>') +
@@ -3125,10 +3149,10 @@
       row('结果', '<span class="mono ' + (e.status >= 400 ? 'act-red' : 'act-green') + '">' +
         esc(String(e.status || '—')) + '</span> · ' + actDuration(e.ms)) +
       target +
-      (e.req ? '<div class="act-detail-payload"><span>请求内容</span><pre class="mono">' +
-        esc(e.req) + '</pre></div>' : '') +
-      (e.resp ? '<div class="act-detail-payload"><span>返回内容</span><pre class="mono">' +
-        esc(e.resp) + '</pre></div>' : '') +
+      (reqText ? '<div class="act-detail-payload"><span>请求内容</span><pre class="mono">' +
+        esc(reqText) + '</pre></div>' : '') +
+      (respText ? '<div class="act-detail-payload"><span>返回内容</span><pre class="mono">' +
+        esc(respText) + '</pre></div>' : '') +
       (e.ua ? '<div class="act-detail-ua"><span>User-Agent</span><div class="mono">' + esc(e.ua) + '</div></div>' : '') +
       '</div>';
     const foot = '<button type="button" class="btn btn-ghost" data-act-close>关闭</button>' +

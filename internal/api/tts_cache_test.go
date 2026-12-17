@@ -83,19 +83,25 @@ func TestEnhanceCacheState(t *testing.T) {
 	cfg.Enhance.ActiveProvider = "p1"
 	req := httptest.NewRequest("POST", "/api/tts/synthesize", nil)
 
-	if active, fp := (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", false); active || fp != "" {
+	if active, fp := (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", "", false); active || fp != "" {
 		t.Fatal("未勾选 AI 标签时不应参与缓存指纹")
 	}
-	active, fp := (&Server{}).enhanceCacheState(req, cfg, "mimo", "design", true)
+	active, fp := (&Server{}).enhanceCacheState(req, cfg, "mimo", "design", "", true)
 	if active || fp != "" {
 		t.Fatal("设计音色不应使用 AI 标签")
 	}
-	active, fp = (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", true)
+	active, fp = (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", "", true)
 	if !active || fp == "" {
 		t.Fatal("配置完整时应启用并生成指纹")
 	}
 	cfg.Enhance.MimoPrompt = "另一套提示词"
-	if _, fp2 := (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", true); fp2 == fp {
+	if _, fp2 := (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", "", true); fp2 == fp {
 		t.Fatal("提示词变化后缓存指纹应变化")
+	}
+	// 填了语气时改走固定的标签转换提示词，后台创作提示词不再影响结果。
+	_, toneFP := (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", "欢快一点", true)
+	cfg.Enhance.MimoPrompt = "第三套提示词"
+	if _, toneFP2 := (&Server{}).enhanceCacheState(req, cfg, "mimo", "preset", "欢快一点", true); toneFP2 != toneFP {
+		t.Fatal("逐句语气模式不应把后台创作提示词算进缓存指纹")
 	}
 }

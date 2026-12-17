@@ -96,8 +96,9 @@ func validateEnhanceConfig(e store.TTSEnhanceConfig) error {
 }
 
 // applyTTSEnhance 在调用 TTS 之前尝试标签增强。任何失败都保留原文，
-// 不阻断合成；返回原因码给前台做轻量提示。tone 是这一句的额外语气要求，
-// 非空时会追加到 AI 提示词里，并在合成前与正文一起发送给 AI。
+// 不阻断合成；返回原因码给前台做轻量提示。tone 是这一句的额外语气要求：
+// 非空时不再使用后台的创作提示词，而是让 AI 只把语气转换成对应模型支持的
+// 标签，正文必须保持原样。
 func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider, mode, text, tone string, want bool) (string, ttsEnhanceMeta) {
 	var meta ttsEnhanceMeta
 	if !want {
@@ -124,9 +125,12 @@ func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider,
 	if provider == "fish" {
 		prompt = e.FishPrompt
 	}
-	if tone = strings.TrimSpace(tone); tone != "" {
-		prompt += "\n\n这一句的指定语气：" + tone +
-			"。改写时请用表演标签体现这个语气，但不要改变原意，也不要添加原文没有的内容。"
+	tone = strings.TrimSpace(tone)
+	toneOnly := tone != ""
+	if toneOnly {
+		// 填了语气时不再使用后台的创作提示词：AI 只把语气转换成模型支持的
+		// 标签，正文必须原样保留，避免额外的改写、扩写或语气创作。
+		prompt = tts.BuildToneTagPrompt(provider, tone)
 	}
 	timeout := time.Duration(ai.TimeoutSec) * time.Second
 	if timeout <= 0 {
@@ -138,19 +142,47 @@ func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider,
 	start := time.Now()
 	enh := tts.NewEnhancer(timeout)
 	req := tts.EnhanceRequest{
-		Format:      ai.Format,
-		BaseURL:     ai.BaseURL,
-		APIKey:      ai.APIKey,
-		Model:       ai.Model,
-		Provider:    provider,
-		Prompt:      prompt,
-		Text:        text,
-		MaxTokens:   ai.MaxTokens,
-		Temperature: ai.Temperature,
+		Format:       ai.Format,
+		BaseURL:      ai.BaseURL,
+		APIKey:       ai.APIKey,
+		Model:        ai.Model,
+		Provider:     provider,
+		Prompt:       prompt,
+		Text:         text,
+		MaxTokens:    ai.MaxTokens,
+		Temperature:  ai.Temperature,
+		SkipTagCheck: toneOnly,
+	}
+	checkTone := func(s string) (string, bool) {
+		if !tts.EnhancedTextKeepsOriginal(text, s) {
+			return "text_changed", false
+		}
+		if !tts.HasPerformanceTag(s, provider) {
+			return "no_tags", false
+		}
+		return "", true
 	}
 	out, err := enh.Rewrite(ctx, req)
 	meta.Ms = time.Since(start).Milliseconds()
-	if err == nil && tts.EnhancedTextRepeats(text, out) {
+	if err == nil && toneOnly {
+		if reason, ok := checkTone(out); !ok {
+			meta.Reason = reason
+			// 只给一次纠正机会；仍然改正文或没有标签就回退原文。
+			req.Prompt = prompt + "\n\n上一次输出不合格：正文必须与原文逐字一致，并且必须包含至少一个标签。请只输出插入语气标签后的原文。"
+			retryOut, retryErr := enh.Rewrite(ctx, req)
+			if retryErr != nil {
+				meta.Ms = time.Since(start).Milliseconds()
+				return text, meta
+			}
+			if reason2, ok2 := checkTone(retryOut); !ok2 {
+				meta.Ms = time.Since(start).Milliseconds()
+				meta.Reason = reason2
+				return text, meta
+			}
+			out = retryOut
+			meta.Reason = ""
+		}
+	} else if err == nil && tts.EnhancedTextRepeats(text, out) {
 		// 推理模型偶尔会把原文和改写结果一起输出，直接合成会连读两遍。
 		// 明确提醒一次仍失败就回退原文，避免把重复文本写进缓存。
 		meta.Reason = "duplicated"

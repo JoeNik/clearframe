@@ -35,7 +35,8 @@ type EnhanceRequest struct {
 	Text        string
 	MaxTokens   int
 	Temperature float64
-	// SkipTagCheck 为 true 时跳过表演标签校验，用于台语改写等纯文本改写任务。
+	// SkipTagCheck 为 true 时跳过表演标签校验，用于台语改写、语气纯标签转换等
+	// 由调用方自行校验输出格式的任务。
 	SkipTagCheck bool
 }
 
@@ -289,6 +290,48 @@ func buildEnhanceInput(prompt, text, provider string) (system, user string) {
 		return "", prompt + "\n\n" + text
 	}
 	return prompt, text
+}
+
+// ToneTagPromptVersion 语气标签转换提示词的版本号。调整提示词时递增，
+// 避免沿用旧提示词生成的缓存。
+const ToneTagPromptVersion = "tone-tags-v1"
+
+// BuildToneTagPrompt 构造“只把语气要求转换成标签、不改写正文”的提示词。
+// tone 是用户填写的语气描述，作为数据嵌入提示词；原文由 Rewrite 传入。
+func BuildToneTagPrompt(provider, tone string) string {
+	tone = strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(tone))
+	if provider == "fish" {
+		return `你是 FishAudio 语音合成的标签格式化器。用户给出了一句原文和一条语气要求。
+你唯一的任务是：把语气要求转换成 FishAudio 支持的表演标签，插入原文。正文必须逐字保留，一个字都不能改。
+
+硬性规则：
+1. 原文逐字、逐标点保留；禁止改写、扩写、缩写、翻译、总结、增删字词或标点。
+2. 只插入标签，不要输出任何解释、标题、引号、Markdown 或代码块。
+3. 标签内容只能来自语气要求，不要自行添加语气要求之外的情绪、剧情、音效或表演设计。
+4. 方括号指导标签用 [简短的声音质感、情绪、气息、语气]，放在句首或需要生效的位置。
+5. 尖括号局部标签只能用以下 7 种，必须成对闭合，只包裹需要变化的词句：
+   <whisper>、<soft>、<slow>、<fast>、<emphasis>、<stress>、<forceful>。
+6. 语气要求里的“放慢、拉长尾音”等可以对应到 <slow> / <soft>；其余情况优先使用一个简短的方括号标签。
+7. 如果语气要求无法转换成上述标签，就原样返回原文，不要自行发挥。
+
+语气要求：` + tone + `
+
+请为下面这段原文插入标签，只输出处理后的完整原文：`
+	}
+	return `你是 MiMo-V2.5-TTS 语音合成的标签格式化器。用户给出了一句原文和一条语气要求。
+你唯一的任务是：把语气要求转换成 MiMo 支持的标签，插入原文。正文必须逐字保留，一个字都不能改。
+
+硬性规则：
+1. 原文逐字、逐标点保留；禁止改写、扩写、缩写、翻译、总结、增删字词或标点。
+2. 只输出处理后的完整正文，不要输出解释、标题、引号、Markdown 或代码块。
+3. 标签内容只能来自语气要求，不要自行添加语气要求之外的情绪、剧情、音效或表演设计。
+4. MiMo 使用半角圆括号标签；整体风格标签放在全文最开头，最多一组，例如 (温柔 稍慢)、(慵懒)、(东北话)。
+5. 只在语气要求明确要求时添加句内标签，例如 (轻笑)、(叹气)、(压低声音)、(语速加快)、(停顿)。
+6. 如果语气要求无法转换成上述标签，就原样返回原文，不要自行发挥。
+
+语气要求：` + tone + `
+
+用户消息是原文。请输出插入标签后的完整原文：`
 }
 
 func normalizeEnhanceBaseURL(raw string) (string, error) {
@@ -592,6 +635,14 @@ func EnhancedTextRepeats(original, enhanced string) bool {
 	return false
 }
 
+// EnhancedTextKeepsOriginal 判断标签结果是否只插入了标签、没有改动正文。
+// 比较时忽略标签、空白与标点，但文字和数字必须完全一致。
+func EnhancedTextKeepsOriginal(original, enhanced string) bool {
+	orig := compactForRepeat(stripPerformanceTags(original))
+	got := compactForRepeat(stripPerformanceTags(enhanced))
+	return orig != "" && orig == got
+}
+
 // stripPerformanceTags 去掉方括号/圆括号/尖括号里的表演标签，只留正文。
 func stripPerformanceTags(s string) string {
 	var b strings.Builder
@@ -622,6 +673,11 @@ func compactForRepeat(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// HasPerformanceTag 检查文本是否包含对应供应商可识别的表演标签。
+func HasPerformanceTag(text, provider string) bool {
+	return hasPerformanceTag(text, provider)
 }
 
 // hasPerformanceTag 只做轻量校验：Fish 必须有方括号或尖括号标签；MiMo 接受

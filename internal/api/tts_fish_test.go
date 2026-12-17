@@ -118,6 +118,68 @@ func TestFishCloneFallsBackToFreeModelOn402(t *testing.T) {
 	}
 }
 
+// 旧模型 ID 失效后重建音色失败（常见是免费 Key 的 /model 返回 402）时，
+// 必须把重建错误暴露出来，而不是只回报最初的 404 或继续用失效 ref 重试。
+func TestFishCloneRebuildFailureSurfacesCreateError(t *testing.T) {
+	var ttsCalls, createCalls int32
+	fishSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/tts":
+			atomic.AddInt32(&ttsCalls, 1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":404,"message":"model not found"}`))
+		case r.URL.Path == "/model" && r.Method == http.MethodPost:
+			atomic.AddInt32(&createCalls, 1)
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"status":402,"message":"Insufficient API credit"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer fishSrv.Close()
+
+	cfg := store.DefaultSettings()
+	cfg.TTS.Enabled = true
+	cfg.TTS.GuestAllowed = true
+	cfg.TTS.Provider = "fish"
+	cfg.TTS.Fish.Enabled = true
+	cfg.TTS.Fish.BaseURL = fishSrv.URL
+	cfg.TTS.Fish.APIKey = strings.Join([]string{"fish", "test", "key"}, "-")
+	cfg.TTS.Fish.Models = []string{"s3-pro-free"}
+	cfg.TTS.Fish.DefaultModel = "s3-pro-free"
+	cfg.TTS.Enhance.Enabled = false
+	s := newCacheFlowServer(t, cfg)
+
+	voice, err := s.st.CreateVoice(store.Voice{
+		Name: "失效音色", Owner: "g:" + cacheFlowGuest, Mime: "audio/wav", Source: "upload",
+	}, testToneWAV())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.SetVoiceFishModel(voice.ID, "stale-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	status, out := postSynth(t, s, map[string]any{
+		"provider": "fish", "mode": "clone", "voiceId": voice.ID,
+		"text": "检查重建失败原因。", "format": "wav", "enhance": false,
+	})
+	if status != http.StatusPaymentRequired {
+		t.Fatalf("重建失败应返回 402，实际 %d %v", status, out)
+	}
+	if out["error"] != "quota" {
+		t.Fatalf("错误类型应为 quota: %v", out)
+	}
+	msg, _ := out["message"].(string)
+	if !strings.Contains(msg, "重建失败") || !strings.Contains(msg, "余额不足") {
+		t.Fatalf("错误信息应包含重建失败与额度原因: %q", msg)
+	}
+	if atomic.LoadInt32(&ttsCalls) != 1 || atomic.LoadInt32(&createCalls) != 1 {
+		t.Fatalf("重建失败后不应再用失效 reference_id 重试: tts=%d create=%d",
+			atomic.LoadInt32(&ttsCalls), atomic.LoadInt32(&createCalls))
+	}
+}
+
 func TestPickFishModelRejectsStaleDefault(t *testing.T) {
 	cfg := store.TTSConfig{Fish: store.FishTTSConfig{
 		Models:       []string{"s3-pro-free"},
