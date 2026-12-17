@@ -61,7 +61,7 @@ func (e *FishHTTPError) Error() string {
 	case http.StatusUnauthorized:
 		return "FishAudio 鉴权失败，请检查 API Key"
 	case http.StatusPaymentRequired:
-		return "FishAudio 账户额度不足；自定义音色与文字设计需要付费额度，请充值或改用 MiMo"
+		return "FishAudio API 余额不足；创建自定义音色与文字设计需要付费额度。已有音色可改用 s3-pro-free / s2.1-pro-free 合成，或充值后重试"
 	case http.StatusTooManyRequests:
 		return "FishAudio 请求过于频繁，请稍后再试"
 	case http.StatusNotFound:

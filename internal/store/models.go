@@ -414,7 +414,7 @@ func DefaultSettings() Settings {
 			Fish: FishTTSConfig{
 				Enabled:      false,
 				BaseURL:      "https://api.fish.audio",
-				Models:       []string{"s3-pro", "s3-pro-free", "s2.1-pro", "s2-pro"},
+				Models:       []string{"s3-pro", "s3-pro-free", "s2.1-pro", "s2.1-pro-free", "s2-pro"},
 				DefaultModel: "s3-pro",
 				Presets:      []FishVoicePreset{},
 			},

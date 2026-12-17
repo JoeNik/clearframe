@@ -209,6 +209,68 @@ func TestEnhancerOpenAIResponses(t *testing.T) {
 	}
 }
 
+// 推理模型的 output 里可能同时有 reasoning 条目和最终 message；只取最终
+// 文本，否则会把原文和改写结果拼在一起，合成时连读两遍。
+func TestEnhancerOpenAIResponsesSkipsReasoningAndDuplicateFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output": []any{
+				map[string]any{
+					"type": "reasoning",
+					"content": []any{map[string]any{
+						"type": "text", "text": "用户要我把别担心，慢慢来。加上语气标签。",
+					}},
+				},
+				map[string]any{
+					"type": "message",
+					"text": "(温柔) 别担心，慢慢来。",
+					"content": []any{map[string]any{
+						"type": "output_text", "text": "(温柔) 别担心，慢慢来。",
+					}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	out, err := NewEnhancer(5*time.Second).Rewrite(context.Background(), EnhanceRequest{
+		Format:   EnhanceFormatOpenAIResponses,
+		BaseURL:  srv.URL + "/v1",
+		APIKey:   "test-key",
+		Model:    "test-model",
+		Provider: "mimo",
+		Prompt:   "test-prompt",
+		Text:     "别担心，慢慢来。",
+	})
+	if err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	if out != "(温柔) 别担心，慢慢来。" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestEnhancedTextRepeats(t *testing.T) {
+	cases := []struct {
+		name     string
+		original string
+		enhanced string
+		want     bool
+	}{
+		{"single copy", "这句要压低声音。", "(温柔 压低声音)这句要压低声音。", false},
+		{"plain duplicate", "这句要压低声音。", "[温柔]这句要压低声音。[温柔]这句要压低声音。", true},
+		{"tag split duplicate", "这句要压低声音。", "[温柔]这句要[slow]压低[/slow]声音。\n[温柔]这句要压低声音。", true},
+		{"altered second copy", "今天天气真好。", "(欢快)今天天气真好。(欢快)今天天气真好呀。", true},
+		{"legit repeat kept once", "重复重复重复重复。", "(平静)重复重复重复重复。", false},
+		{"short text", "好", "好，好，好。", false},
+	}
+	for _, tc := range cases {
+		if got := EnhancedTextRepeats(tc.original, tc.enhanced); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestEnhancerAnthropicMessages(t *testing.T) {
 	var path, key, version string
 	var body map[string]any

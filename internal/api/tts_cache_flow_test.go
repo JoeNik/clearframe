@@ -342,6 +342,167 @@ func TestSynthesizeToneForcesAIAndJoinsPrompt(t *testing.T) {
 	}
 }
 
+// AI 偶尔会把原文和改写结果一起返回；这时自动重试一次，仍然重复则回退原文，
+// 不能让同一句台词进入 TTS 连读两遍。
+func TestSynthesizeToneRetriesDuplicatedAIOutput(t *testing.T) {
+	var aiCalls, ttsCalls int32
+	var mu sync.Mutex
+	var ttsTexts []string
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&aiCalls, 1)
+		out := "[温柔]这句要压低声音。[温柔]这句要压低声音。"
+		if n > 1 {
+			out = "(温柔) 这句要压低声音。"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{"content": out},
+			}},
+		})
+	}))
+	defer aiSrv.Close()
+	ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&ttsCalls, 1)
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role == "assistant" {
+				mu.Lock()
+				ttsTexts = append(ttsTexts, m.Content)
+				mu.Unlock()
+			}
+		}
+		audio := tts.PCM16WAV(make([]byte, 4800), 24000)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"audio": map[string]any{"data": base64.StdEncoding.EncodeToString(audio)},
+				},
+			}},
+		})
+	}))
+	defer ttsSrv.Close()
+
+	cfg := baseMimoCfg()
+	cfg.TTS.BaseURL = ttsSrv.URL + "/v1"
+	cfg.TTS.Enhance = store.TTSEnhanceConfig{
+		Enabled:        true,
+		FishEnabled:    true,
+		MimoEnabled:    true,
+		ActiveProvider: "ai1",
+		MimoPrompt:     "给文本加上情绪和停顿标签，只输出改写后的文本。",
+		Providers: []store.TTSAIProvider{{
+			ID: "ai1", Name: "mock", Format: "openai_chat",
+			BaseURL: aiSrv.URL + "/v1", APIKey: "ai-key",
+			Model: "ai-model", MaxTokens: 512,
+		}},
+	}
+	s := newCacheFlowServer(t, cfg)
+	body := map[string]any{
+		"provider": "mimo", "mode": "preset", "preset": "冰糖",
+		"text": "这句要压低声音。", "format": "wav", "enhance": false,
+		"tone": "声音欢快 元气满满，尾音拉长",
+	}
+	status, first := postSynth(t, s, body)
+	if status != http.StatusOK {
+		t.Fatalf("tone synthesis failed: %d %v", status, first)
+	}
+	if em, _ := first["enhance"].(map[string]any); em == nil || em["applied"] != true {
+		t.Fatalf("retry should still apply enhancement: %v", first)
+	}
+	if atomic.LoadInt32(&aiCalls) != 2 || atomic.LoadInt32(&ttsCalls) != 1 {
+		t.Fatalf("expected 2 AI + 1 TTS calls, got %d + %d", aiCalls, ttsCalls)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ttsTexts) != 1 || ttsTexts[0] != "(温柔) 这句要压低声音。" {
+		t.Fatalf("TTS should receive one clean copy, got %#v", ttsTexts)
+	}
+}
+
+// 两次都重复时回退原文，且只把原文送进 TTS。
+func TestSynthesizeToneFallsBackWhenAIKeepsRepeating(t *testing.T) {
+	var aiCalls, ttsCalls int32
+	var mu sync.Mutex
+	var ttsTexts []string
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&aiCalls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{"content": "[温柔]这句要压低声音。[温柔]这句要压低声音。"},
+			}},
+		})
+	}))
+	defer aiSrv.Close()
+	ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&ttsCalls, 1)
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role == "assistant" {
+				mu.Lock()
+				ttsTexts = append(ttsTexts, m.Content)
+				mu.Unlock()
+			}
+		}
+		audio := tts.PCM16WAV(make([]byte, 4800), 24000)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"audio": map[string]any{"data": base64.StdEncoding.EncodeToString(audio)},
+				},
+			}},
+		})
+	}))
+	defer ttsSrv.Close()
+
+	cfg := baseMimoCfg()
+	cfg.TTS.BaseURL = ttsSrv.URL + "/v1"
+	cfg.TTS.Enhance = store.TTSEnhanceConfig{
+		Enabled:        true,
+		FishEnabled:    true,
+		MimoEnabled:    true,
+		ActiveProvider: "ai1",
+		MimoPrompt:     "给文本加上情绪和停顿标签，只输出改写后的文本。",
+		Providers: []store.TTSAIProvider{{
+			ID: "ai1", Name: "mock", Format: "openai_chat",
+			BaseURL: aiSrv.URL + "/v1", APIKey: "ai-key",
+			Model: "ai-model", MaxTokens: 512,
+		}},
+	}
+	s := newCacheFlowServer(t, cfg)
+	body := map[string]any{
+		"provider": "mimo", "mode": "preset", "preset": "冰糖",
+		"text": "这句要压低声音。", "format": "wav", "enhance": false,
+		"tone": "声音欢快 元气满满，尾音拉长",
+	}
+	status, first := postSynth(t, s, body)
+	if status != http.StatusOK {
+		t.Fatalf("tone synthesis failed: %d %v", status, first)
+	}
+	if em, _ := first["enhance"].(map[string]any); em == nil || em["applied"] != false {
+		t.Fatalf("duplicated output should fall back to the original: %v", first)
+	}
+	if atomic.LoadInt32(&aiCalls) != 2 || atomic.LoadInt32(&ttsCalls) != 1 {
+		t.Fatalf("expected 2 AI + 1 TTS calls, got %d + %d", aiCalls, ttsCalls)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ttsTexts) != 1 || ttsTexts[0] != "这句要压低声音。" {
+		t.Fatalf("TTS should receive the original once, got %#v", ttsTexts)
+	}
+}
+
 // 批量分段位置落库，记录列表和下载命名才能区分「分段(2/3)」。
 func TestSynthesizeStoresSegmentMetadata(t *testing.T) {
 	var calls int32

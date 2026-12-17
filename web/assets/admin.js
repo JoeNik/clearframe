@@ -92,7 +92,11 @@
     btn.textContent = '…';
     btn.classList.add('on');
     try {
-      const res = await fetch('/api/admin/tts/fish-demo?refId=' + encodeURIComponent(refId || ''),
+      // 试听跟随当前填写的默认模型，避免后台已改免费模型、试听仍按旧的付费模型调用
+      const modelEl = $('#adminContent').querySelector('[data-k="fish.defaultModel"]');
+      const model = modelEl ? String(modelEl.value || '').trim() : '';
+      const res = await fetch('/api/admin/tts/fish-demo?refId=' + encodeURIComponent(refId || '') +
+        (model ? '&model=' + encodeURIComponent(model) : ''),
         { credentials: 'same-origin' });
       if (!res.ok) {
         const data = await res.json().catch(function () { return null; });
@@ -2447,12 +2451,16 @@
         pregBtn.disabled = true;
         const todo = tasks.filter(function (x) { return !x.demo; });
         const already = tasks.length - todo.length;
+        const modelEl = $('#adminContent').querySelector('[data-k="fish.defaultModel"]');
+        const fishModel = modelEl ? String(modelEl.value || '').trim() : '';
         let ok = 0, fail = 0;
         for (let i = 0; i < todo.length; i++) {
           out.innerHTML = '生成中 ' + (i + 1) + ' / ' + todo.length + '：' + esc(todo[i].name) +
             ' <span class="spinner"></span><br>已完成 ' + (already + ok) + ' · 失败 ' + fail + ' · 共 ' + tasks.length;
           try {
-            const resp = await fetch('/api/tts/ref-voices/' + encodeURIComponent(todo[i].key) + '/demo',
+            const demoQuery = (todo[i].kind === 'fish' && fishModel)
+              ? '?model=' + encodeURIComponent(fishModel) : '';
+            const resp = await fetch('/api/tts/ref-voices/' + encodeURIComponent(todo[i].key) + '/demo' + demoQuery,
               { credentials: 'same-origin' });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             ok++;

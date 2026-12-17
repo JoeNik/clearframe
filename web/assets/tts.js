@@ -167,14 +167,21 @@
     return text ? text.split(/\n+/).map(function (s) { return s.trim(); }).filter(Boolean) : [];
   }
 
+  // 语气表的行：批量模式一行一句；单条模式整段文本就是一行，
+  // 这样只写一句话时也能单独设定语气。
+  function toneLines() {
+    const text = $('#ttsText').value.trim();
+    if (!text) return [];
+    return $('#batchMode').checked ? batchLines() : [text];
+  }
+
   function toneSheetVisible() {
-    const batch = $('#batchMode');
-    return !!(batch && batch.checked && enhanceUsable() && batchLines().length > 0);
+    return !!(enhanceUsable() && toneLines().length > 0);
   }
 
   // 按句子内容保留已填的语气：改字、增删行时不至于把整张表清空。
   function syncToneRows() {
-    const lines = batchLines();
+    const lines = toneLines();
     const prev = state.toneRows || [];
     const used = prev.map(function () { return false; });
     state.toneRows = lines.map(function (text, i) {
@@ -212,6 +219,8 @@
     const show = toneSheetVisible();
     sheet.classList.toggle('hidden', !show);
     if (!show) return;
+    const title = sheet.querySelector('.tone-title');
+    if (title) title.textContent = $('#batchMode').checked ? '逐句语气' : '这一段语气';
     syncToneRows();
     const rows = $('#toneRows');
     rows.innerHTML = state.toneRows.map(function (row, i) {
@@ -886,7 +895,10 @@
     }
     const enhTag = (enh.applied
       ? ' · <span class="tag tag-ai">AI情感标签</span>'
-      : (enh.attempted ? ' · <span class="enhance-miss" title="AI 标签未生效，已按原文合成">原文合成</span>' : '')) +
+      : (enh.attempted ? ' · <span class="enhance-miss" title="' +
+          (enh.reason === 'duplicated'
+            ? 'AI 返回了重复正文，已按原文合成，避免连读两遍'
+            : 'AI 标签未生效，已按原文合成') + '">原文合成</span>' : '')) +
       (tradOn ? ' · <span class="tag tag-lang-nan">台语化朗读</span>' : '') +
       (res.tone && enh.applied ? ' · <span class="tag tag-ai" title="这一句按你填的语气由 AI 改写">逐句语气</span>' : '') +
       (res.cached ? ' · <span class="tag">缓存复用</span>' : '') +
@@ -1196,8 +1208,7 @@
 
     const batch = $('#batchMode').checked;
     let lines = batch ? batchLines() : [text];
-    if (batch && lines.length === 1) { toast('批量模式下请用换行分隔每句话', 'err'); return; }
-    if (batch) syncToneRows();
+    if (enhanceUsable()) syncToneRows();
     for (const l of lines) {
       if (l.length > max) { toast('单行文本超出 ' + max + ' 字上限', 'err'); return; }
     }
@@ -1206,6 +1217,7 @@
     btn.disabled = true;
     const status = $('#synthStatus');
     let okCount = 0, failCount = 0, cacheCount = 0, last = null;
+    let freeFallbackNoticed = false;
     // 逐段改语气是否可用，按生成这一批时的音色判断；之后再换音色也不影响已有分段。
     const batchToneUsable = enhanceUsable();
     batchResults = [];
@@ -1234,7 +1246,7 @@
       status.innerHTML = '<span class="spinner"></span> ' + esc(label) +
         esc(lines[i].slice(0, 20)) + (lines[i].length > 20 ? '…' : '');
       try {
-        const tone = batch && enhanceUsable() ? toneForLine(i) : '';
+        const tone = enhanceUsable() ? toneForLine(batch ? i : 0) : '';
         const base = Object.assign({}, payloadBase, { text: lines[i] });
         if (tone) base.tone = tone;
         if (batch) {
@@ -1262,6 +1274,13 @@
         }
         okCount++;
         if (res.cached) cacheCount++;
+        // 付费模型余额不足时后端会自动换免费模型；明确提示一次，避免用户
+        // 以为音色质量突然变了却不知道原因。
+        if (!freeFallbackNoticed && isFish && res.render &&
+            /-free$/i.test(res.render.model || '') && res.render.model !== state.fishModel) {
+          freeFallbackNoticed = true;
+          toast('FishAudio 余额不足，已自动改用免费模型 ' + res.render.model, 'ok');
+        }
         last = res;
         last.tone = tone;
         last.forced = !!payloadBase.force;
@@ -1506,7 +1525,9 @@
     if (refAudio) { refAudio.pause(); refAudio = null; }
     refPlaying = v.key;
     const url = v.kind === 'clone' ? v.demoUrl
-      : '/api/tts/ref-voices/' + encodeURIComponent(v.key) + '/demo';
+      : '/api/tts/ref-voices/' + encodeURIComponent(v.key) + '/demo' +
+        (v.provider === 'fish' && state.fishModel
+          ? '?model=' + encodeURIComponent(state.fishModel) : '');
     // 克隆样本是现成音频，立即播放；预置/设计首次播放由服务端现场合成
     if (v.kind !== 'clone') {
       btn.textContent = '…';
@@ -1641,12 +1662,19 @@
     if (!sel) return;
     const f = (((state.cfg || {}).providers || {}).fish) || {};
     const models = f.models || [];
-    state.fishModel = f.defaultModel || models[0] || '';
+    // 记住上次选的模型：默认模型可能是付费的，刷新后不该又跳回去。
+    let saved = '';
+    try { saved = localStorage.getItem('cf.fishModel') || ''; } catch (e) { /* 隐私模式 */ }
+    const pick = models.indexOf(saved) >= 0 ? saved : '';
+    state.fishModel = pick || f.defaultModel || models[0] || '';
     sel.innerHTML = models.map(function (m) {
       return '<option value="' + esc(m) + '">' + esc(m) + '</option>';
     }).join('');
     if (state.fishModel) sel.value = state.fishModel;
-    sel.addEventListener('change', function () { state.fishModel = sel.value; });
+    sel.addEventListener('change', function () {
+      state.fishModel = sel.value;
+      try { localStorage.setItem('cf.fishModel', sel.value); } catch (e) { /* ignore */ }
+    });
   }
 
   function updateProviderUI() {

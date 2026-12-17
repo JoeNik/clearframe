@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -483,14 +484,23 @@ func parseOpenAIResponsesText(payload []byte, provider string, requireTags bool)
 	}
 	var b strings.Builder
 	for _, item := range out.Output {
-		if item.Type == "output_text" && item.Text != "" {
-			b.WriteString(item.Text)
+		// 推理模型会额外返回 reasoning 之类的中间条目；把它们的正文也拼进来
+		// 会让同一句台词被朗读两遍。只取最终的 message/output_text。
+		if strings.Contains(item.Type, "reason") || item.Type == "summary_text" || item.Type == "thinking" {
+			continue
 		}
+		var itemText strings.Builder
 		for _, p := range item.Content {
 			if p.Type == "output_text" || p.Type == "text" {
-				b.WriteString(p.Text)
+				itemText.WriteString(p.Text)
 			}
 		}
+		// 有的网关把最终文本直接放在 item.Text，有的放在 content。两者都在时
+		// 只取一处，避免同一段文本被拼接两次。
+		if itemText.Len() == 0 {
+			itemText.WriteString(item.Text)
+		}
+		b.WriteString(itemText.String())
 	}
 	if strings.TrimSpace(b.String()) == "" {
 		if msg := extractEnhanceError(payload); msg != "" {
@@ -556,6 +566,62 @@ func cleanEnhancedText(raw string) string {
 		}
 	}
 	return strings.TrimSpace(s)
+}
+
+// EnhancedTextRepeats 判断标签增强结果是否把正文重复了多遍。
+// 推理模型或弱模型偶尔会把原文和改写结果一起返回，TTS 会连读两遍；
+// 这里按去掉标签、空白和标点后的正文比较，命中后调用方重试或回退原文。
+func EnhancedTextRepeats(original, enhanced string) bool {
+	orig := compactForRepeat(stripPerformanceTags(original))
+	plain := compactForRepeat(stripPerformanceTags(enhanced))
+	if orig == "" || plain == "" {
+		return false
+	}
+	if utf8.RuneCountInString(orig) >= 6 && strings.Count(plain, orig) >= 2 {
+		return true
+	}
+	// 原文被模型改动了几个字时精确匹配会失效；若输出正好是同一段
+	// 重复两遍（忽略标签、空白和标点），同样判定为重复。
+	r := []rune(plain)
+	if n := len(r); n >= 16 && n%2 == 0 {
+		half := n / 2
+		if half >= 4 && string(r[:half]) == string(r[half:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripPerformanceTags 去掉方括号/圆括号/尖括号里的表演标签，只留正文。
+func stripPerformanceTags(s string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '[', '(', '\uff08', '<':
+			depth++
+		case ']', ')', '\uff09', '>':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+// compactForRepeat 只保留文字和数字，抹平空白、标点与换行差异。
+func compactForRepeat(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // hasPerformanceTag 只做轻量校验：Fish 必须有方括号或尖括号标签；MiMo 接受

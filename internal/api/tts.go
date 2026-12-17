@@ -92,21 +92,79 @@ func fishDemoKey(refID string) string {
 	return "fish:" + refID
 }
 
-// pickFishModel 只有后台配置过的模型才允许透传，避免任意请求头注入
+// pickFishModel 只有后台配置过的模型才允许透传，避免任意请求头注入。
+// 默认模型也必须落在可用列表里：旧配置可能残留已从列表删除的付费模型，
+// 不能让它在用户只保留免费模型后仍被调用。
 func pickFishModel(t store.TTSConfig, requested string) string {
 	requested = strings.TrimSpace(requested)
 	for _, m := range t.Fish.Models {
-		if m == requested {
+		if strings.TrimSpace(m) == requested && requested != "" {
 			return requested
 		}
 	}
-	if m := strings.TrimSpace(t.Fish.DefaultModel); m != "" {
-		return m
+	def := strings.TrimSpace(t.Fish.DefaultModel)
+	if def != "" {
+		if len(t.Fish.Models) == 0 {
+			return def
+		}
+		for _, m := range t.Fish.Models {
+			if strings.TrimSpace(m) == def {
+				return def
+			}
+		}
 	}
-	if len(t.Fish.Models) > 0 {
-		return t.Fish.Models[0]
+	for _, m := range t.Fish.Models {
+		if m = strings.TrimSpace(m); m != "" {
+			return m
+		}
 	}
 	return "s3-pro"
+}
+
+// fishFreeModelCandidates 返回额度不足时可按顺序尝试的免费模型。
+// FishAudio 的付费模型在余额为零时返回 402，免费模型只需换 model 头即可
+// 用同一个 reference_id 继续合成自定义音色。
+func fishFreeModelCandidates(t store.TTSConfig) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] || !strings.HasSuffix(strings.ToLower(m), "-free") {
+			return
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	for _, m := range t.Fish.Models {
+		add(m)
+	}
+	// 官方文档优先推荐 s3-pro-free；部分线路的 402 文案会推荐 s2.1-pro-free。
+	add("s3-pro-free")
+	add("s2.1-pro-free")
+	return out
+}
+
+// fishRetryFreeModels 在首次调用因 402 失败后依次尝试免费模型。
+// firstErr 是已经发生的错误，避免把同一个付费模型再请求一遍。
+// 返回实际成功的音频与模型；全部失败时保留原始错误，方便上层给出准确报文。
+func fishRetryFreeModels(do func(model string) ([]byte, error), t store.TTSConfig,
+	used string, firstErr error) ([]byte, string, error) {
+	var fe *tts.FishHTTPError
+	if firstErr == nil || !errors.As(firstErr, &fe) ||
+		fe.Status != http.StatusPaymentRequired ||
+		strings.HasSuffix(strings.ToLower(used), "-free") {
+		return nil, used, firstErr
+	}
+	for _, free := range fishFreeModelCandidates(t) {
+		if free == used {
+			continue
+		}
+		if audio, err := do(free); err == nil {
+			log.Printf("[tts] FishAudio 余额不足，已改用免费模型 %s", free)
+			return audio, free, nil
+		}
+	}
+	return nil, used, firstErr
 }
 
 // asrProvider 返回当前可用的语音转写通道。
@@ -1017,29 +1075,38 @@ func (s *Server) synthesizeFish(w http.ResponseWriter, r *http.Request, owner st
 		refID = id
 	}
 
-	doSynth := func(ref string) ([]byte, error) {
+	doSynth := func(m, ref string) ([]byte, error) {
 		cctx, cancel := context.WithTimeout(r.Context(),
 			time.Duration(cfg.TimeoutSec)*time.Second)
 		defer cancel()
-		return fc.Synthesize(cctx, body.Text, ref, model, body.Speed)
+		return fc.Synthesize(cctx, body.Text, ref, m, body.Speed)
 	}
 
-	audio, err := doSynth(refID)
+	usedModel := model
+	audio, err := doSynth(usedModel, refID)
 	if err != nil && cloneVoice != nil && cloneVoice.FishModelID != "" {
 		// 模型可能属于旧 API Key 账号或已被删除：重建一次后重试
 		var fe *tts.FishHTTPError
 		if errors.As(err, &fe) && fe.Status == http.StatusNotFound {
 			if id, e2 := s.createFishVoice(fc, cloneVoice.Name, normalized); e2 == nil {
 				_ = s.st.SetVoiceFishModel(cloneVoice.ID, id)
-				audio, err = doSynth(id)
+				refID = id
+				audio, err = doSynth(usedModel, refID)
 			}
 		}
+	}
+	if err != nil {
+		// 付费模型余额不足时，FishAudio 会明确返回 402；免费模型支持同一个
+		// reference_id，换 model 头即可继续用自定义音色，不必直接切到 MiMo。
+		audio, usedModel, err = fishRetryFreeModels(func(m string) ([]byte, error) {
+			return doSynth(m, refID)
+		}, cfg, usedModel, err)
 	}
 	if err != nil {
 		writeTTSUpstreamErr(w, err)
 		return
 	}
-	s.finishSynthesis(w, owner, voiceID, voiceName, model, body.Text, "", audio, start,
+	s.finishSynthesis(w, owner, voiceID, voiceName, usedModel, body.Text, "", audio, start,
 		enhanceMeta, cacheKey, body.SegmentIndex, body.SegmentTotal)
 }
 
@@ -1396,7 +1463,15 @@ func (s *Server) handleRefVoiceDemo(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 		defer cancel()
 		fc := s.fishClient(cfg)
-		audio, err := fc.Synthesize(ctx, v.Sentence, v.RefID, pickFishModel(cfg, ""), 0)
+		// 试听也要跟随页面选中的模型，否则用户选了免费模型，
+		// 试听仍会按后台默认的付费模型调用并报 402。
+		model := pickFishModel(cfg, r.URL.Query().Get("model"))
+		audio, err := fc.Synthesize(ctx, v.Sentence, v.RefID, model, 0)
+		if err != nil {
+			audio, _, err = fishRetryFreeModels(func(m string) ([]byte, error) {
+				return fc.Synthesize(ctx, v.Sentence, v.RefID, m, 0)
+			}, cfg, model, err)
+		}
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, "synth", err.Error())
 			return
@@ -1468,9 +1543,17 @@ func (s *Server) handleAdminFishDemo(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 	defer cancel()
 	fc := s.fishClient(cfg)
+	model := pickFishModel(cfg, r.URL.Query().Get("model"))
 	audio, err := fc.Synthesize(ctx,
 		"你好，这是一段 FishAudio 音色试听。听听这个声音是否适合你的内容。",
-		refID, pickFishModel(cfg, ""), 0)
+		refID, model, 0)
+	if err != nil {
+		audio, _, err = fishRetryFreeModels(func(m string) ([]byte, error) {
+			return fc.Synthesize(ctx,
+				"你好，这是一段 FishAudio 音色试听。听听这个声音是否适合你的内容。",
+				refID, m, 0)
+		}, cfg, model, err)
+	}
 	if err != nil {
 		code := http.StatusBadGateway
 		if strings.Contains(err.Error(), "尚未配置") {

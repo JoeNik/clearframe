@@ -136,7 +136,8 @@ func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider,
 	defer cancel()
 	meta.Attempted = true
 	start := time.Now()
-	out, err := tts.NewEnhancer(timeout).Rewrite(ctx, tts.EnhanceRequest{
+	enh := tts.NewEnhancer(timeout)
+	req := tts.EnhanceRequest{
 		Format:      ai.Format,
 		BaseURL:     ai.BaseURL,
 		APIKey:      ai.APIKey,
@@ -146,7 +147,23 @@ func (s *Server) applyTTSEnhance(r *http.Request, cfg store.TTSConfig, provider,
 		Text:        text,
 		MaxTokens:   ai.MaxTokens,
 		Temperature: ai.Temperature,
-	})
+	}
+	out, err := enh.Rewrite(ctx, req)
+	meta.Ms = time.Since(start).Milliseconds()
+	if err == nil && tts.EnhancedTextRepeats(text, out) {
+		// 推理模型偶尔会把原文和改写结果一起输出，直接合成会连读两遍。
+		// 明确提醒一次仍失败就回退原文，避免把重复文本写进缓存。
+		meta.Reason = "duplicated"
+		req.Prompt = prompt + "\n\n上一次输出把正文重复了。请只输出一遍完整正文，不要重复原文，也不要输出“原文”“输出”之类的说明。"
+		if retryOut, retryErr := enh.Rewrite(ctx, req); retryErr == nil && !tts.EnhancedTextRepeats(text, retryOut) {
+			out = retryOut
+			err = nil
+			meta.Reason = ""
+		} else {
+			meta.Ms = time.Since(start).Milliseconds()
+			return text, meta
+		}
+	}
 	meta.Ms = time.Since(start).Milliseconds()
 	if err != nil {
 		meta.Reason = "failed"
@@ -408,7 +425,13 @@ func (s *Server) handleAdminEnhanceSynth(w http.ResponseWriter, r *http.Request)
 		}
 		model = pickFishModel(cfg, "")
 		voice = "FishAudio · " + name
-		audio, err = s.fishClient(cfg).Synthesize(ctx, text, refID, model, 0)
+		fc := s.fishClient(cfg)
+		audio, err = fc.Synthesize(ctx, text, refID, model, 0)
+		if err != nil {
+			audio, model, err = fishRetryFreeModels(func(m string) ([]byte, error) {
+				return fc.Synthesize(ctx, text, refID, m, 0)
+			}, cfg, model, err)
+		}
 	case "mimo":
 		client, _ := s.ttsClient()
 		v := strings.TrimSpace(body.Voice)

@@ -195,7 +195,8 @@ PORT=8080 DATA_DIR=./data ./clearframe
   无法解码时由服务端 ffmpeg 兜底（Docker 镜像已内置 ffmpeg）；文件没有音轨时直接提示原因，
   不再抛出 ffmpeg 的 “does not contain any stream”。
 - **FishAudio 预置音色**：后台可配置 TTS 模型列表（s3-pro、s2.1-pro 等，前台可选），
-  也可从 FishAudio 公共音色库一键加入预置音色。
+  也可从 FishAudio 公共音色库一键加入预置音色。付费模型余额不足（402）时自动改用
+  `s3-pro-free` / `s2.1-pro-free`，自定义音色的 `reference_id` 继续复用，不直接切到 MiMo。
 - **音视频转文案**：合成台「从音视频提取文案」直接上传音频/视频，FishAudio ASR 转写后填入合成文本；
   没有 FishAudio 时退回 MiMo ASR（WAV/MP3，单次约 2 分钟）。
 - **可辨认的合成记录**：记录标题与下载文件名使用「音色 + 模型 + 生成时间」，正文只作为摘要展示，
